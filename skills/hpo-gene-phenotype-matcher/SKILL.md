@@ -64,8 +64,14 @@ metadata:
   dependencies:
     python: ">=3.12"
   demo_data:
+    - path: examples/synthetic_proband_hpo.txt
+      description: SYNTHETIC proband HPO list
     - path: examples/synthetic_hp.obo
-      description: SYNTHETIC mini-ontology and annotations (10 genes, 9 diseases)
+      description: SYNTHETIC mini-ontology and annotations (11 genes, 9 diseases)
+    - path: examples/synthetic_phenotype.hpoa
+      description: SYNTHETIC disease phenotype and inheritance annotations
+    - path: examples/synthetic_genes_to_disease.txt
+      description: SYNTHETIC gene-to-disease links
     - path: examples/synthetic_candidates.csv
       description: SYNTHETIC candidates including MOI-inconsistent variants
   endpoints:
@@ -149,13 +155,15 @@ When the user asks whether candidate genes fit the phenotype:
 
 **Consistency table** (variant `inheritance` vs the gene's disease MOIs):
 
-| inheritance | consistent if the gene has any of | otherwise |
-|---|---|---|
-| `de_novo` | AD, XL, or MOI not annotated | `INCONSISTENT` if AR only |
-| `biallelic_hom`, `compound_het` | AR, or MOI not annotated | `INCONSISTENT` if AD only (flag, do not zero) |
-| `hemizygous` | XL | `INCONSISTENT` otherwise |
-| `inherited_het` | AD with reduced penetrance noted, or MOI not annotated | `INCONSISTENT` if AR only |
-| `unknown` | — | `UNKNOWN` |
+| inheritance | `CONSISTENT` when | `INCONSISTENT` when | otherwise |
+|---|---|---|---|
+| `de_novo` | AD or XL | AR only | `UNKNOWN` if no MOI |
+| `biallelic_hom`, `compound_het` | AR | no AR (AD/XL only) | `UNKNOWN` if no MOI |
+| `hemizygous` | XL | no XL (AD/AR only) | `UNKNOWN` if no MOI |
+| `inherited_het` | AD or XL | AR only | `UNKNOWN` if no MOI |
+| `unknown` | — | — | `UNKNOWN` |
+
+A gene with no aspect-`I` MOI term is `UNKNOWN`, not consistent. Reduced penetrance is not modelled.
 
 ## CLI Reference
 
@@ -166,7 +174,7 @@ python skills/hpo-gene-phenotype-matcher/hpo_gene_phenotype_matcher.py \
   --hpo-snapshot data/hpo/<release>/ --output <dir>
 
 # Novel-gene simulation (benchmark)
-python skills/hpo-gene-phenotype-matcher/hpo_gene_phenotype_matcher.py ... --mask-genes ENSG00000144285
+python skills/hpo-gene-phenotype-matcher/hpo_gene_phenotype_matcher.py ... --mask-genes SCN1A
 
 # Demo mode (synthetic data)
 python skills/hpo-gene-phenotype-matcher/hpo_gene_phenotype_matcher.py --demo --output /tmp/hpo_match_demo
@@ -181,14 +189,14 @@ python clawbio.py run hpo-match --demo
 python clawbio.py run hpo-match --demo
 ```
 
-Expected output: 10 **synthetic** genes scored across 12 **synthetic** candidates (1 `NO_DISEASE_ANNOTATION`), and 2 variants flagged `INCONSISTENT` (heterozygous in AR-only genes).
+Expected output: 11 **synthetic** genes scored across 12 **synthetic** candidates (2 `NO_DISEASE_ANNOTATION`), and 2 variants flagged `INCONSISTENT` (heterozygous in AR-only genes).
 
 ## Algorithm / Methodology
 
 1. **IC**: Annotation-frequency IC over diseases, `IC(t) = −ln(n_diseases(t) / N_diseases)`, with annotations propagated up `is_a`.
 2. **MICA**: The most informative common ancestor of two terms in the `is_a` hierarchy.
 3. **Resnik BMA**: The proband-to-disease average of best matches (asymmetric, so terms the disease has but the proband lacks don't penalise).
-4. **Calibration**: The percentile against all annotated genes; the point thresholds are **experimental defaults** in `weights.yaml`.
+4. **Calibration**: The percentile against all annotated genes; the point thresholds are **experimental defaults** in `POINTS` in `hpo_gene_phenotype_matcher.py`.
 
 **Key thresholds / parameters**:
 - Similarity measure: Resnik with best-match average (source: Köhler et al., *AJHG*, 2009, Phenomizer)
@@ -204,17 +212,36 @@ Expected output: 10 **synthetic** genes scored across 12 **synthetic** candidate
 ## Example Output
 
 ```markdown
-# HPO Gene–Phenotype Matcher Report (SYNTHETIC DEMO, illustrative values)
+# HPO Gene-Phenotype Matcher Report
 
-**HPO snapshot**: synthetic_hpo_snapshot (sha256 recorded)
+**Input**: synthetic_proband_hpo.txt (SYNTHETIC DEMO)
+**HPO annotations**: synthetic-demo-2026-12-05 (phenotype.hpoa synthetic-demo-2026-12-05)
+**Proband terms**: HP:9000101 (SYNTHETIC seizure), HP:9000102 (SYNTHETIC focal seizure), HP:9000103 (SYNTHETIC developmental delay)
+**Null population**: 49 genes with annotated diseases
 
-| variant_id | gene | best disease | similarity pct | points_P | disease MOI | genotype | MOI status |
-|---|---|---|---|---|---|---|---|
-| SYN_V003 | SYNGENE_A | SYN_DISEASE:0001 | 99.4 | +2 | AD | de_novo | CONSISTENT |
-| SYN_V005 | SYNGENE_F | SYN_DISEASE:0004 | 93.0 | +1 | AR | inherited_het | INCONSISTENT |
-| SYN_V012 | SYNGENE_D | — | — | 0 | — | de_novo | UNKNOWN (NO_DISEASE_ANNOTATION) |
+| gene | best disease | similarity | percentile | points_P | disease MOI | status |
+|---|---|---|---|---|---|---|
+| SYNGENE_A | SYNDIS:0001 | 2.065 | 98.0 | +1 | AD | OK |
+| SYNGENE_B | SYNDIS:0002 | 1.220 | 85.7 | +0 | AD | OK |
+| SYNGENE_C | SYNDIS:0003 | 0.000 | 28.6 | +0 | AR | OK |
+| SYNGENE_D | - | 0.000 | - | +0 | - | NO_DISEASE_ANNOTATION |
+| SYNGENE_E | SYNDIS:0004 | 2.065 | 98.0 | +1 | AD | OK |
+| SYNGENE_K | - | 0.000 | - | +0 | - | NO_DISEASE_ANNOTATION |
 
-Top matched pair for SYNGENE_A: proband "Seizure" ↔ disease "Focal-onset seizure" (MICA: Seizure).
+## Inheritance consistency
+
+| variant | gene | genotype | disease MOI | status |
+|---|---|---|---|---|
+| SYN_V002 | SYNGENE_C | inherited_het | AR | INCONSISTENT |
+| SYN_V003 | SYNGENE_A | de_novo | AD | CONSISTENT |
+| SYN_V005 | SYNGENE_F | inherited_het | AR | INCONSISTENT |
+| SYN_V006 | SYNGENE_G | inherited_het | XL | CONSISTENT |
+| SYN_V010 | SYNGENE_C | unknown | AR | UNKNOWN |
+
+## Top matched phenotype pairs
+
+- **SYNGENE_A**: proband `HP:9000102` matches disease term `HP:9000102`; MICA `HP:9000102`, IC 3.1987
+- **SYNGENE_I**: proband `HP:9000101` matches disease term `HP:9000104`; MICA `HP:9000100`, IC 0.8473
 
 *ClawBio is a research and educational tool. It is not a medical device and does not provide clinical diagnoses. Consult a healthcare professional before making any medical decisions.*
 ```
@@ -235,6 +262,8 @@ output_directory/
     └── checksums.sha256
 ```
 
+`gene_phenotype_match.csv` carries a compact `matched_pairs` column; `result.json` has the full pair objects.
+
 ## Dependencies
 
 **Required**:
@@ -247,12 +276,14 @@ output_directory/
 - **You will want to zero a de novo variant in an AR gene.** Flag it `INCONSISTENT` and let the ranker apply the documented rule. Do not silently drop it: a second hit may be undetected.
 - **You will want to use a symmetric similarity.** Do not. Proband → disease BMA avoids penalising a disease for features the proband hasn't developed (yet).
 - **Phenotype match and cell-type context share HPO gene annotations.** They are not independent. `ranker-benchmark` reports arms with and without each block, and in novel-gene mode, for this reason.
+- **A gene with no MOI annotation is `UNKNOWN`, not `CONSISTENT`.** Do not treat missing inheritance data as evidence for the genotype. Reduced penetrance is not modelled here.
+- **Prefer `gene_id` over a stale gene symbol.** The matcher joins `gene_id` (normalising `NCBIGene:` and Ensembl versions) before falling back to `gene_symbol`.
 
 ## Safety
 
 - **Local-first**: Pure local computation on a pinned snapshot
 - **Disclaimer**: Every report includes the ClawBio medical disclaimer
-- **Audit trail**: HPO release, checksums and matched term pairs in outputs and the reproducibility bundle
+- **Audit trail**: HPO release, phenotype.hpoa version, input SHA-256 values and matched term pairs in outputs; the reproducibility checksums cover every output file
 - **No hallucinated science**: Diseases, phenotypes and inheritance only from the pinned HPO files
 
 ## Agent Boundary

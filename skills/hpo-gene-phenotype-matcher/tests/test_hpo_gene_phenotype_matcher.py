@@ -1,8 +1,10 @@
 """Tests for hpo-gene-phenotype-matcher (synthetic fixtures; see examples/)."""
 from __future__ import annotations
 
+import csv
 import importlib.util
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -47,11 +49,15 @@ def test_moi_read_from_hpoa_aspect_I(setup):
 
 @pytest.mark.parametrize("inh,mois,expected", [
     ("de_novo", {"AD"}, "CONSISTENT"), ("de_novo", {"AR"}, "INCONSISTENT"),
-    ("inherited_het", {"AR"}, "INCONSISTENT"), ("compound_het", {"AR"}, "CONSISTENT"),
-    ("biallelic_hom", {"AD"}, "INCONSISTENT"), ("hemizygous", {"XL"}, "CONSISTENT"),
+    ("de_novo", {"XL"}, "CONSISTENT"), ("de_novo", {"AD", "AR"}, "CONSISTENT"),
+    ("inherited_het", {"AR"}, "INCONSISTENT"), ("inherited_het", {"XL"}, "CONSISTENT"),
+    ("compound_het", {"AR"}, "CONSISTENT"), ("compound_het", set(), "UNKNOWN"),
+    ("biallelic_hom", {"AD"}, "INCONSISTENT"), ("biallelic_hom", {"XL"}, "INCONSISTENT"),
+    ("biallelic_hom", set(), "UNKNOWN"), ("hemizygous", {"XL"}, "CONSISTENT"),
     ("hemizygous", {"AD"}, "INCONSISTENT"), ("unknown", {"AD"}, "UNKNOWN"), ("de_novo", set(), "UNKNOWN"),
 ])
 def test_moi_consistency_table(inh, mois, expected):
+    """Known answer aligned with the documented table: no MOI is UNKNOWN, not consistent."""
     assert m.moi_consistency(inh, mois) == expected
 
 
@@ -114,13 +120,196 @@ def test_percentile_bounds_hypothesis(val, pop):
     assert 0.0 <= m.points_for(pct) <= 2.0
 
 
+# ── High/medium regressions: gene IDs, masked null, term table, audit, repro ──
+
+
+def test_normalise_gene_id_prefix_and_ensembl_version():
+    assert m.normalise_gene_id("NCBIGene:64170") == "64170"
+    assert m.normalise_gene_id("ENSG00000123456.12") == "ENSG00000123456"
+    assert m.normalise_gene_id("SYNG53011043") == "SYNG53011043"
+
+
+def test_gene_id_only_candidate_resolves(tmp_path):
+    cands = tmp_path / "c.csv"
+    cands.write_text("variant_id,gene_id,inheritance\nV1,SYNG53011043,de_novo\n")
+    out = tmp_path / "out"
+    assert m.main([
+        "--input", str(EX / "synthetic_proband_hpo.txt"), "--candidates", str(cands),
+        "--hpo-obo", str(EX / "synthetic_hp.obo"), "--phenotype-hpoa", str(EX / "synthetic_phenotype.hpoa"),
+        "--genes-to-disease", str(EX / "synthetic_genes_to_disease.txt"), "--output", str(out),
+    ]) == 0
+    res = json.loads((out / "result.json").read_text())
+    assert "SYNGENE_A" in res["genes"]
+    assert res["genes"]["SYNGENE_A"]["status"] == "OK"
+    assert res["moi"][0]["gene_symbol"] == "SYNGENE_A"
+
+
+def test_gene_id_beats_a_stale_symbol(tmp_path):
+    cands = tmp_path / "c.csv"
+    cands.write_text("variant_id,gene_symbol,gene_id,inheritance\nV1,OLD_SYMBOL,SYNG53011043,de_novo\n")
+    out = tmp_path / "out"
+    assert m.main([
+        "--input", str(EX / "synthetic_proband_hpo.txt"), "--candidates", str(cands),
+        "--hpo-obo", str(EX / "synthetic_hp.obo"), "--phenotype-hpoa", str(EX / "synthetic_phenotype.hpoa"),
+        "--genes-to-disease", str(EX / "synthetic_genes_to_disease.txt"), "--output", str(out),
+    ]) == 0
+    res = json.loads((out / "result.json").read_text())
+    assert "SYNGENE_A" in res["genes"]
+
+
+def test_candidate_without_gene_fields_does_not_crash(tmp_path):
+    cands = tmp_path / "c.csv"
+    cands.write_text("variant_id,inheritance\nV1,unknown\n")
+    out = tmp_path / "out"
+    assert m.main([
+        "--input", str(EX / "synthetic_proband_hpo.txt"), "--candidates", str(cands),
+        "--hpo-obo", str(EX / "synthetic_hp.obo"), "--phenotype-hpoa", str(EX / "synthetic_phenotype.hpoa"),
+        "--genes-to-disease", str(EX / "synthetic_genes_to_disease.txt"), "--output", str(out),
+    ]) == 0
+    res = json.loads((out / "result.json").read_text())
+    assert res["genes"]["V1"]["status"] == "NO_DISEASE_ANNOTATION"
+
+
+def test_masking_removes_gene_from_null_population(setup):
+    base = run(setup)["n_population"]
+    masked = run(setup, {"SYNGENE_A"})["n_population"]
+    assert masked == base - 1
+
+
+def test_term_table_category_is_used(tmp_path):
+    onto = m.parse_obo_matcher(EX / "synthetic_hp.obo")
+    table = tmp_path / "terms.csv"
+    table.write_text(
+        "hpo_id,status,category\n"
+        "HP:9000101,observed,phenotypic_abnormality\n"
+        "HP:9000102,observed,onset\n"
+        "HP:0003593,observed,onset\n"
+    )
+    assert m.load_proband(table, onto) == ["HP:9000101"]
+
+
+def test_term_table_obo_version_mismatch_is_refused(tmp_path, capsys):
+    table = tmp_path / "terms.csv"
+    table.write_text("hpo_id,status,category,source_version\nHP:9000101,observed,phenotypic_abnormality,other-release\n")
+    with pytest.raises(SystemExit):
+        m.main([
+            "--input", str(table), "--candidates", str(EX / "synthetic_candidates.csv"),
+            "--hpo-obo", str(EX / "synthetic_hp.obo"), "--phenotype-hpoa", str(EX / "synthetic_phenotype.hpoa"),
+            "--genes-to-disease", str(EX / "synthetic_genes_to_disease.txt"), "--output", str(tmp_path / "out"),
+        ])
+    assert "HPO release" in capsys.readouterr().err
+
+
+def test_checksums_cover_the_reproducibility_bundle(tmp_path):
+    assert m.main(["--demo", "--output", str(tmp_path)]) == 0
+    text = (tmp_path / "reproducibility" / "checksums.sha256").read_text()
+    assert "reproducibility/commands.sh" in text
+    assert "reproducibility/environment.yml" in text
+
+
+def test_demo_repro_records_mask_genes(tmp_path):
+    assert m.main(["--demo", "--mask-genes", "SYNGENE_A", "--output", str(tmp_path)]) == 0
+    cmds = (tmp_path / "reproducibility" / "commands.sh").read_text().replace("\\\n", " ")
+    tokens = cmds.split()
+    assert "--mask-genes" in tokens and tokens[tokens.index("--mask-genes") + 1] == "SYNGENE_A"
+
+
+def test_gene_match_csv_includes_matched_pairs(tmp_path):
+    assert m.main(["--demo", "--output", str(tmp_path)]) == 0
+    with (tmp_path / "tables" / "gene_phenotype_match.csv").open() as fh:
+        rows = {r["gene_symbol"]: r for r in csv.DictReader(fh)}
+    assert "matched_pairs" in rows["SYNGENE_A"]
+    assert "HP:9000102" in rows["SYNGENE_A"]["matched_pairs"]
+    assert rows["SYNGENE_C"]["matched_pairs"] == ""
+
+
+def test_official_hpoa_comment_header_is_parsed(tmp_path):
+    hpoa = tmp_path / "phenotype.hpoa"
+    hpoa.write_text(
+        "#description: test\n#version: test\n"
+        "database_id\tdisease_name\tqualifier\thpo_id\treference\tevidence\tonset\tfrequency\tsex\tmodifier\taspect\tbiocuration\n"
+        "SYNDIS:1\tDisease\t\tHP:9000101\t-\tTAS\t\t\t\t\tP\tTEST\n"
+    )
+    g2d = tmp_path / "genes_to_disease.txt"
+    g2d.write_text(
+        "ncbi_gene_id\tgene_symbol\tassociation_type\tdisease_id\tsource\n"
+        "1\tGENE\tMENDELIAN\tSYNDIS:1\tTEST\n"
+    )
+    onto = m.parse_obo_matcher(EX / "synthetic_hp.obo")
+    ann = m.load_annotations(hpoa, g2d, onto)
+    assert ann.disease_terms["SYNDIS:1"] == {"HP:9000101"}
+    assert ann.gene_diseases["GENE"] == {"SYNDIS:1"}
+
+
+def test_known_answer_resnik_bma():
+    """Known answer: two diseases, one term each -> IC = -ln(1/2); BMA for a matching term = ln(2)."""
+    onto = m.MatcherOntology(
+        names={"HP:0000001": "All", "HP:0000118": "Phenotypic abnormality",
+               "HP:9000001": "A", "HP:9000002": "B"},
+        parents={"HP:0000118": ["HP:0000001"], "HP:9000001": ["HP:0000118"],
+                 "HP:9000002": ["HP:0000118"]},
+        replaced_by={}, alt={}, version="test",
+    )
+    ann = m.Annotations(
+        disease_terms={"D1": {"HP:9000001"}, "D2": {"HP:9000002"}},
+        disease_moi={}, disease_name={}, gene_diseases={"G1": {"D1"}}, gene_id_symbol={},
+    )
+    sim = m.Similarity(onto, ann)
+    assert sim.bma(["HP:9000001"], "D1") == pytest.approx(math.log(2))
+    assert sim.gene_score(["HP:9000001"], "G1", set())[0] == pytest.approx(math.log(2))
+
+
+def test_wrong_candidates_header_fails_cleanly(tmp_path, capsys):
+    bad = tmp_path / "bad.csv"
+    bad.write_text("wrong\tother\nx\ty\n")
+    rc = m.main([
+        "--input", str(EX / "synthetic_proband_hpo.txt"), "--candidates", str(bad),
+        "--hpo-obo", str(EX / "synthetic_hp.obo"), "--phenotype-hpoa", str(EX / "synthetic_phenotype.hpoa"),
+        "--genes-to-disease", str(EX / "synthetic_genes_to_disease.txt"), "--output", str(tmp_path / "out"),
+    ])
+    assert rc == 2
+    assert "variant_id" in capsys.readouterr().err
+
+
+def test_wrong_hpoa_header_fails_cleanly(tmp_path, capsys):
+    bad = tmp_path / "bad.hpoa"
+    bad.write_text("wrong\tother\nx\ty\n")
+    rc = m.main([
+        "--input", str(EX / "synthetic_proband_hpo.txt"), "--candidates", str(EX / "synthetic_candidates.csv"),
+        "--hpo-obo", str(EX / "synthetic_hp.obo"), "--phenotype-hpoa", str(bad),
+        "--genes-to-disease", str(EX / "synthetic_genes_to_disease.txt"), "--output", str(tmp_path / "out"),
+    ])
+    assert rc == 2
+    assert "database_id" in capsys.readouterr().err
+
+
+def test_wrong_g2d_header_fails_cleanly(tmp_path, capsys):
+    bad = tmp_path / "bad.txt"
+    bad.write_text("wrong\tother\nx\ty\n")
+    rc = m.main([
+        "--input", str(EX / "synthetic_proband_hpo.txt"), "--candidates", str(EX / "synthetic_candidates.csv"),
+        "--hpo-obo", str(EX / "synthetic_hp.obo"), "--phenotype-hpoa", str(EX / "synthetic_phenotype.hpoa"),
+        "--genes-to-disease", str(bad), "--output", str(tmp_path / "out"),
+    ])
+    assert rc == 2
+    assert "gene_symbol" in capsys.readouterr().err
+
+
+def test_demo_result_records_case_and_hpoa_version(tmp_path):
+    assert m.main(["--demo", "--output", str(tmp_path)]) == 0
+    res = json.loads((tmp_path / "result.json").read_text())
+    assert res["case_id"] == "SYNTHETIC_CASE_01"
+    assert res["masked_genes"] == []
+    assert res["hpoa_version"] == "synthetic-demo-2026-12-05"
+
+
 @pytest.mark.demo_snapshot
 def test_demo_output_matches_snapshot(tmp_path):
     assert demo_runner.demo_outputs("hpo-gene-phenotype-matcher", tmp_path, float_digits=6) == snapshot({'report.md': """\
 # HPO Gene-Phenotype Matcher Report
 
 **Input**: synthetic_proband_hpo.txt (SYNTHETIC DEMO)  \n\
-**HPO annotations**: synthetic-demo-2026-12-05  \n\
+**HPO annotations**: synthetic-demo-2026-12-05 (phenotype.hpoa synthetic-demo-2026-12-05)  \n\
 **Proband terms**: HP:9000101 (SYNTHETIC seizure), HP:9000102 (SYNTHETIC focal seizure), HP:9000103 (SYNTHETIC developmental delay)  \n\
 **Null population**: 49 genes with annotated diseases  \n\
 
@@ -159,13 +348,9 @@ def test_demo_output_matches_snapshot(tmp_path):
 
 - **SYNGENE_A**: proband `HP:9000102` (SYNTHETIC focal seizure) matches disease term `HP:9000102` (SYNTHETIC focal seizure); MICA `HP:9000102` (SYNTHETIC focal seizure), IC 3.1987
 - **SYNGENE_B**: proband `HP:9000101` (SYNTHETIC seizure) matches disease term `HP:9000101` (SYNTHETIC seizure); MICA `HP:9000101` (SYNTHETIC seizure), IC 1.4069
-- **SYNGENE_C**: proband `HP:9000101` (SYNTHETIC seizure) matches disease term `` (); MICA `` (), IC 0.0
 - **SYNGENE_E**: proband `HP:9000102` (SYNTHETIC focal seizure) matches disease term `HP:9000102` (SYNTHETIC focal seizure); MICA `HP:9000102` (SYNTHETIC focal seizure), IC 3.1987
 - **SYNGENE_F**: proband `HP:9000101` (SYNTHETIC seizure) matches disease term `HP:9000101` (SYNTHETIC seizure); MICA `HP:9000101` (SYNTHETIC seizure), IC 1.4069
-- **SYNGENE_G**: proband `HP:9000101` (SYNTHETIC seizure) matches disease term `` (); MICA `` (), IC 0.0
-- **SYNGENE_H**: proband `HP:9000101` (SYNTHETIC seizure) matches disease term `` (); MICA `` (), IC 0.0
 - **SYNGENE_I**: proband `HP:9000101` (SYNTHETIC seizure) matches disease term `HP:9000104` (SYNTHETIC microcephaly); MICA `HP:9000100` (SYNTHETIC nervous system abnormality), IC 0.8473
-- **SYNGENE_J**: proband `HP:9000101` (SYNTHETIC seizure) matches disease term `` (); MICA `` (), IC 0.0
 
 Genes without annotated diseases score 0 (not negative): they may be undescribed disease genes.
 Points thresholds are experimental defaults.
@@ -179,6 +364,9 @@ Points thresholds are experimental defaults.
   "demo": true,
   "input": "synthetic_proband_hpo.txt",
   "hpo_version": "synthetic-demo-2026-12-05",
+  "hpoa_version": "synthetic-demo-2026-12-05",
+  "case_id": "SYNTHETIC_CASE_01",
+  "masked_genes": [],
   "reference_provenance": {
     "input": {
       "file": "synthetic_proband_hpo.txt",
@@ -608,31 +796,31 @@ Points thresholds are experimental defaults.
 }\
 """, 'tables/evidence_rows.csv': """\
 case_id,variant_id,block,field,raw_value,rule,points,status,source,source_version,query_or_file,retrieved_at
-SYNTHETIC_CASE_01,SYN_V001,P,hpo_similarity_percentile,97.96,percentile>=99:+2; >=90:+1; else 0,1.0,OK,HPO annotations (best disease SYNDIS:0004),synthetic-demo-2026-12-05,phenotype.hpoa; genes_to_disease.txt,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V002,P,hpo_similarity_percentile,28.57,percentile>=99:+2; >=90:+1; else 0,0.0,OK,HPO annotations (best disease SYNDIS:0003),synthetic-demo-2026-12-05,phenotype.hpoa; genes_to_disease.txt,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V003,P,hpo_similarity_percentile,97.96,percentile>=99:+2; >=90:+1; else 0,1.0,OK,HPO annotations (best disease SYNDIS:0001),synthetic-demo-2026-12-05,phenotype.hpoa; genes_to_disease.txt,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V004,P,hpo_similarity_percentile,28.57,percentile>=99:+2; >=90:+1; else 0,0.0,OK,HPO annotations (best disease SYNDIS:0007),synthetic-demo-2026-12-05,phenotype.hpoa; genes_to_disease.txt,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V005,P,hpo_similarity_percentile,85.71,percentile>=99:+2; >=90:+1; else 0,0.0,OK,HPO annotations (best disease SYNDIS:0005),synthetic-demo-2026-12-05,phenotype.hpoa; genes_to_disease.txt,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V006,P,hpo_similarity_percentile,28.57,percentile>=99:+2; >=90:+1; else 0,0.0,OK,HPO annotations (best disease SYNDIS:0006),synthetic-demo-2026-12-05,phenotype.hpoa; genes_to_disease.txt,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V007,P,hpo_similarity_percentile,85.71,percentile>=99:+2; >=90:+1; else 0,0.0,OK,HPO annotations (best disease SYNDIS:0002),synthetic-demo-2026-12-05,phenotype.hpoa; genes_to_disease.txt,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V008,P,hpo_similarity_percentile,28.57,percentile>=99:+2; >=90:+1; else 0,0.0,OK,HPO annotations (best disease SYNDIS:0009),synthetic-demo-2026-12-05,phenotype.hpoa; genes_to_disease.txt,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V009,P,hpo_similarity_percentile,58.16,percentile>=99:+2; >=90:+1; else 0,0.0,OK,HPO annotations (best disease SYNDIS:0008),synthetic-demo-2026-12-05,phenotype.hpoa; genes_to_disease.txt,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V010,P,hpo_similarity_percentile,28.57,percentile>=99:+2; >=90:+1; else 0,0.0,OK,HPO annotations (best disease SYNDIS:0003),synthetic-demo-2026-12-05,phenotype.hpoa; genes_to_disease.txt,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V011,P,hpo_similarity_percentile,,percentile>=99:+2; >=90:+1; else 0,0.0,NO_DISEASE_ANNOTATION,HPO annotations (best disease none),synthetic-demo-2026-12-05,phenotype.hpoa; genes_to_disease.txt,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V012,P,hpo_similarity_percentile,,percentile>=99:+2; >=90:+1; else 0,0.0,NO_DISEASE_ANNOTATION,HPO annotations (best disease none),synthetic-demo-2026-12-05,phenotype.hpoa; genes_to_disease.txt,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V001,P,hpo_similarity_percentile,97.96,percentile>=99:+2; >=90:+1; else 0,1.0,OK,HPO annotations (best disease SYNDIS:0004),synthetic-demo-2026-12-05,synthetic_phenotype.hpoa; synthetic_genes_to_disease.txt,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V002,P,hpo_similarity_percentile,28.57,percentile>=99:+2; >=90:+1; else 0,0.0,OK,HPO annotations (best disease SYNDIS:0003),synthetic-demo-2026-12-05,synthetic_phenotype.hpoa; synthetic_genes_to_disease.txt,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V003,P,hpo_similarity_percentile,97.96,percentile>=99:+2; >=90:+1; else 0,1.0,OK,HPO annotations (best disease SYNDIS:0001),synthetic-demo-2026-12-05,synthetic_phenotype.hpoa; synthetic_genes_to_disease.txt,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V004,P,hpo_similarity_percentile,28.57,percentile>=99:+2; >=90:+1; else 0,0.0,OK,HPO annotations (best disease SYNDIS:0007),synthetic-demo-2026-12-05,synthetic_phenotype.hpoa; synthetic_genes_to_disease.txt,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V005,P,hpo_similarity_percentile,85.71,percentile>=99:+2; >=90:+1; else 0,0.0,OK,HPO annotations (best disease SYNDIS:0005),synthetic-demo-2026-12-05,synthetic_phenotype.hpoa; synthetic_genes_to_disease.txt,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V006,P,hpo_similarity_percentile,28.57,percentile>=99:+2; >=90:+1; else 0,0.0,OK,HPO annotations (best disease SYNDIS:0006),synthetic-demo-2026-12-05,synthetic_phenotype.hpoa; synthetic_genes_to_disease.txt,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V007,P,hpo_similarity_percentile,85.71,percentile>=99:+2; >=90:+1; else 0,0.0,OK,HPO annotations (best disease SYNDIS:0002),synthetic-demo-2026-12-05,synthetic_phenotype.hpoa; synthetic_genes_to_disease.txt,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V008,P,hpo_similarity_percentile,28.57,percentile>=99:+2; >=90:+1; else 0,0.0,OK,HPO annotations (best disease SYNDIS:0009),synthetic-demo-2026-12-05,synthetic_phenotype.hpoa; synthetic_genes_to_disease.txt,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V009,P,hpo_similarity_percentile,58.16,percentile>=99:+2; >=90:+1; else 0,0.0,OK,HPO annotations (best disease SYNDIS:0008),synthetic-demo-2026-12-05,synthetic_phenotype.hpoa; synthetic_genes_to_disease.txt,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V010,P,hpo_similarity_percentile,28.57,percentile>=99:+2; >=90:+1; else 0,0.0,OK,HPO annotations (best disease SYNDIS:0003),synthetic-demo-2026-12-05,synthetic_phenotype.hpoa; synthetic_genes_to_disease.txt,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V011,P,hpo_similarity_percentile,,percentile>=99:+2; >=90:+1; else 0,0.0,NO_DISEASE_ANNOTATION,HPO annotations (best disease none),synthetic-demo-2026-12-05,synthetic_phenotype.hpoa; synthetic_genes_to_disease.txt,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V012,P,hpo_similarity_percentile,,percentile>=99:+2; >=90:+1; else 0,0.0,NO_DISEASE_ANNOTATION,HPO annotations (best disease none),synthetic-demo-2026-12-05,synthetic_phenotype.hpoa; synthetic_genes_to_disease.txt,<TIMESTAMP>
 """, 'tables/gene_phenotype_match.csv': """\
-gene_symbol,similarity,percentile,points_P,status,best_disease,best_disease_name,n_diseases,disease_moi
-SYNGENE_A,2.0649,97.96,1.0,OK,SYNDIS:0001,SYNTHETIC disease of SYNGENE_A,1,AD
-SYNGENE_B,1.2204,85.71,0.0,OK,SYNDIS:0002,SYNTHETIC disease of SYNGENE_B,1,AD
-SYNGENE_C,0.0,28.57,0.0,OK,SYNDIS:0003,SYNTHETIC disease of SYNGENE_C,1,AR
-SYNGENE_D,0.0,,0.0,NO_DISEASE_ANNOTATION,,,0,
-SYNGENE_E,2.0649,97.96,1.0,OK,SYNDIS:0004,SYNTHETIC disease of SYNGENE_E,1,AD
-SYNGENE_F,1.2204,85.71,0.0,OK,SYNDIS:0005,SYNTHETIC disease of SYNGENE_F,1,AR
-SYNGENE_G,0.0,28.57,0.0,OK,SYNDIS:0006,SYNTHETIC disease of SYNGENE_G,1,XL
-SYNGENE_H,0.0,28.57,0.0,OK,SYNDIS:0007,SYNTHETIC disease of SYNGENE_H,1,AD
-SYNGENE_I,0.8473,58.16,0.0,OK,SYNDIS:0008,SYNTHETIC disease of SYNGENE_I,1,AR
-SYNGENE_J,0.0,28.57,0.0,OK,SYNDIS:0009,SYNTHETIC disease of SYNGENE_J,1,AD
-SYNGENE_K,0.0,,0.0,NO_DISEASE_ANNOTATION,,,0,
+gene_symbol,similarity,percentile,points_P,status,best_disease,best_disease_name,n_diseases,disease_moi,matched_pairs
+SYNGENE_A,2.0649,97.96,1.0,OK,SYNDIS:0001,SYNTHETIC disease of SYNGENE_A,1,AD,"HP:9000101->HP:9000102(HP:9000101,1.4069);HP:9000102->HP:9000102(HP:9000102,3.1987);HP:9000103->HP:9000103(HP:9000103,1.5892)"
+SYNGENE_B,1.2204,85.71,0.0,OK,SYNDIS:0002,SYNTHETIC disease of SYNGENE_B,1,AD,"HP:9000101->HP:9000101(HP:9000101,1.4069);HP:9000102->HP:9000101(HP:9000101,1.4069);HP:9000103->HP:9000101(HP:9000100,0.8473)"
+SYNGENE_C,0.0,28.57,0.0,OK,SYNDIS:0003,SYNTHETIC disease of SYNGENE_C,1,AR,
+SYNGENE_D,0.0,,0.0,NO_DISEASE_ANNOTATION,,,0,,
+SYNGENE_E,2.0649,97.96,1.0,OK,SYNDIS:0004,SYNTHETIC disease of SYNGENE_E,1,AD,"HP:9000101->HP:9000102(HP:9000101,1.4069);HP:9000102->HP:9000102(HP:9000102,3.1987);HP:9000103->HP:9000103(HP:9000103,1.5892)"
+SYNGENE_F,1.2204,85.71,0.0,OK,SYNDIS:0005,SYNTHETIC disease of SYNGENE_F,1,AR,"HP:9000101->HP:9000101(HP:9000101,1.4069);HP:9000102->HP:9000101(HP:9000101,1.4069);HP:9000103->HP:9000101(HP:9000100,0.8473)"
+SYNGENE_G,0.0,28.57,0.0,OK,SYNDIS:0006,SYNTHETIC disease of SYNGENE_G,1,XL,
+SYNGENE_H,0.0,28.57,0.0,OK,SYNDIS:0007,SYNTHETIC disease of SYNGENE_H,1,AD,
+SYNGENE_I,0.8473,58.16,0.0,OK,SYNDIS:0008,SYNTHETIC disease of SYNGENE_I,1,AR,"HP:9000101->HP:9000104(HP:9000100,0.8473);HP:9000102->HP:9000104(HP:9000100,0.8473);HP:9000103->HP:9000104(HP:9000100,0.8473)"
+SYNGENE_J,0.0,28.57,0.0,OK,SYNDIS:0009,SYNTHETIC disease of SYNGENE_J,1,AD,
+SYNGENE_K,0.0,,0.0,NO_DISEASE_ANNOTATION,,,0,,
 """, 'tables/moi_consistency.csv': """\
 variant_id,gene_symbol,inheritance,disease_moi,moi_status
 SYN_V001,SYNGENE_E,de_novo,AD,CONSISTENT
