@@ -1350,6 +1350,14 @@ SKILLS = {
         "extra_path_flags": {"--reference", "--columns"},
         "accepts_genotypes": False,
     },
+    "hpo-match": {
+        "script": SKILLS_DIR / "hpo-gene-phenotype-matcher" / "hpo_gene_phenotype_matcher.py",
+        "extra_path_flags": {"--candidates", "--hpo-obo", "--phenotype-hpoa", "--genes-to-disease", "--hpo-snapshot"},
+        "demo_args": ["--demo"],
+        "description": "HPO gene-phenotype matcher (OMIM/ORPHA phenotype similarity via HPO annotations + MOI consistency)",
+        "allowed_extra_flags": {"--candidates", "--hpo-obo", "--phenotype-hpoa", "--genes-to-disease", "--hpo-snapshot", "--mask-genes", "--case-id"},
+        "accepts_genotypes": False,
+    },
 }
 
 

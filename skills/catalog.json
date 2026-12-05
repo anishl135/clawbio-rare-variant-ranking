@@ -1,7 +1,7 @@
 {
   "version": "1.0.0",
   "generated_by": "scripts/generate_catalog.py",
-  "skill_count": 111,
+  "skill_count": 112,
   "galaxy_tool_count": 8182,
   "skills": [
     {
@@ -2599,6 +2599,49 @@
       "license": "MIT",
       "model_license": "",
       "data_license": ""
+    },
+    {
+      "name": "hpo-gene-phenotype-matcher",
+      "cli_alias": "hpo-match",
+      "description": "Score how well each candidate gene's known disease phenotypes (HPO annotations of OMIM, Orphanet and DECIPHER diseases) match a proband's HPO terms using IC-based semantic similarity against a genome-wide null, and report each gene's disease modes of inheritance for genotype-consistency checks.",
+      "version": "0.1.0",
+      "status": "planned",
+      "maturity_tier": "cli-registered",
+      "maturity_evidence": {
+        "has_skill_md": true,
+        "has_script": true,
+        "has_tests": true,
+        "has_demo": true,
+        "cli_registered": true,
+        "benchmark_validated": false
+      },
+      "has_script": true,
+      "has_tests": true,
+      "has_demo": true,
+      "demo_command": "python clawbio.py run hpo-match --demo",
+      "dependencies": [
+        "python>=3.12"
+      ],
+      "tags": [
+        "hpo",
+        "omim",
+        "orphanet",
+        "phenotype-similarity",
+        "mode-of-inheritance",
+        "rare-disease"
+      ],
+      "trigger_keywords": [
+        "gene phenotype match",
+        "hpo similarity",
+        "omim phenotype match",
+        "does this gene fit the phenotype",
+        "mode of inheritance check",
+        "phenotype driven gene ranking"
+      ],
+      "chaining_partners": [],
+      "license": "MIT",
+      "model_license": "",
+      "data_license": "MIT (bundled synthetic demo fixtures). External optional input: HPO annotations under HPO licence (https://hpo.jax.org/license), not bundled. OMIM/ORPHA identifiers are used only as they appear in HPO files; no OMIM-licensed files are bundled."
     },
     {
       "name": "igv-validator",

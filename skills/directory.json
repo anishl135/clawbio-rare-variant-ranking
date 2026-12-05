@@ -1404,6 +1404,29 @@
       ]
     },
     {
+      "name": "hpo-gene-phenotype-matcher",
+      "slug": "hpo-gene-phenotype-matcher",
+      "license": "MIT",
+      "description": "Score how well each candidate gene's known disease phenotypes (HPO annotations of OMIM, Orphanet and DECIPHER diseases) match a proband's HPO terms using IC-based semantic similarity against a genome-wide null, and report each gene's disease modes of inheritance for genotype-consistency checks.",
+      "version": "0.1.0",
+      "trigger_keywords": [
+        "gene phenotype match",
+        "hpo similarity",
+        "omim phenotype match",
+        "does this gene fit the phenotype",
+        "mode of inheritance check",
+        "phenotype driven gene ranking"
+      ],
+      "tags": [
+        "hpo",
+        "omim",
+        "orphanet",
+        "phenotype-similarity",
+        "mode-of-inheritance",
+        "rare-disease"
+      ]
+    },
+    {
       "name": "igv-validator",
       "slug": "igv-validator",
       "license": "MIT",
