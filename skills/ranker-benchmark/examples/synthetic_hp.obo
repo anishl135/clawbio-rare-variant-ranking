@@ -1,0 +1,128 @@
+format-version: 1.2
+data-version: synthetic-demo-2026-12-05
+remark: SYNTHETIC demo ontology. Structural terms use real HPO IDs/labels; HP:90xxxxx terms are synthetic.
+
+[Term]
+id: HP:0000001
+name: All
+
+[Term]
+id: HP:0000118
+name: Phenotypic abnormality
+is_a: HP:0000001
+
+[Term]
+id: HP:0000005
+name: Mode of inheritance
+is_a: HP:0000001
+
+[Term]
+id: HP:0000006
+name: Autosomal dominant inheritance
+is_a: HP:0000005
+
+[Term]
+id: HP:0000007
+name: Autosomal recessive inheritance
+is_a: HP:0000005
+
+[Term]
+id: HP:0001417
+name: X-linked inheritance
+is_a: HP:0000005
+
+[Term]
+id: HP:0012823
+name: Clinical modifier
+is_a: HP:0000001
+
+[Term]
+id: HP:0031797
+name: Clinical course
+is_a: HP:0012823
+
+[Term]
+id: HP:0003674
+name: Onset
+is_a: HP:0031797
+
+[Term]
+id: HP:0003593
+name: Infantile onset
+is_a: HP:0003674
+
+[Term]
+id: HP:9000100
+name: SYNTHETIC nervous system abnormality
+is_a: HP:0000118
+
+[Term]
+id: HP:9000101
+name: SYNTHETIC seizure
+is_a: HP:9000100
+
+[Term]
+id: HP:9000102
+name: SYNTHETIC focal seizure
+is_a: HP:9000101
+
+[Term]
+id: HP:9000103
+name: SYNTHETIC developmental delay
+is_a: HP:9000100
+
+[Term]
+id: HP:9000104
+name: SYNTHETIC microcephaly
+is_a: HP:9000100
+
+[Term]
+id: HP:9000105
+name: SYNTHETIC ataxia
+is_a: HP:9000100
+
+[Term]
+id: HP:9000200
+name: SYNTHETIC cardiovascular abnormality
+is_a: HP:0000118
+
+[Term]
+id: HP:9000201
+name: SYNTHETIC cardiomyopathy
+is_a: HP:9000200
+
+[Term]
+id: HP:9000202
+name: SYNTHETIC arrhythmia
+is_a: HP:9000200
+
+[Term]
+id: HP:9000300
+name: SYNTHETIC liver abnormality
+is_a: HP:0000118
+
+[Term]
+id: HP:9000301
+name: SYNTHETIC hepatomegaly
+is_a: HP:9000300
+
+[Term]
+id: HP:9000302
+name: SYNTHETIC elevated transaminases
+is_a: HP:9000300
+
+[Term]
+id: HP:9000400
+name: SYNTHETIC skeletal abnormality
+is_a: HP:0000118
+
+[Term]
+id: HP:9000401
+name: SYNTHETIC short stature
+is_a: HP:9000400
+
+[Term]
+id: HP:9000199
+name: obsolete SYNTHETIC fits
+is_obsolete: true
+replaced_by: HP:9000101
