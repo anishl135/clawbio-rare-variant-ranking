@@ -143,9 +143,13 @@ def block_c(c: dict, W: dict) -> tuple[float, str, str, str]:
     return pts, f"block max of [{'; '.join(r for _, r in options)}] -> {rule}", "OK", raw
 
 
-def loeuf_threshold(version: str, W: dict) -> float:
-    v = (version or "v4").strip().lower()
-    return W["G"]["loeuf_threshold"]["v2" if v.startswith("v2") else "v4"]
+def loeuf_threshold(version: str, W: dict) -> float | None:
+    v = (version or "").strip().lower()
+    if v.startswith("v2"):
+        return W["G"]["loeuf_threshold"]["v2"]
+    if v.startswith("v4"):
+        return W["G"]["loeuf_threshold"]["v4"]
+    return None
 
 
 def block_g(c: dict, W: dict) -> tuple[float, str, str, str]:
@@ -156,6 +160,8 @@ def block_g(c: dict, W: dict) -> tuple[float, str, str, str]:
         if loeuf is None:
             return 0.0, "LOEUF missing", "MISSING", raw
         thr = loeuf_threshold(c.get("gnomad_version", ""), W)
+        if thr is None:
+            return 0.0, "gnomAD version missing/unknown; cannot choose LOEUF threshold", "MISSING", raw
         return (W["G"]["points"], f"LOEUF<{thr}", "OK", raw) if loeuf < thr else (0.0, f"LOEUF>={thr}", "OK", raw)
     if csq in MISSENSE:
         if misz is None:
@@ -180,6 +186,8 @@ def block_i(c: dict, W: dict, moi: dict[str, str]) -> tuple[float, str, str, str
 
 # --------------------------------------------------------------------- inputs
 def validate(cands: list[dict]) -> None:
+    if not cands:
+        raise ValueError("no candidates")
     seen = set()
     for c in cands:
         for k in ("variant_id", "chrom", "pos", "ref", "alt", "gene_symbol", "consequence"):
@@ -196,19 +204,29 @@ def load_evidence(path: Path | None, block: str) -> dict[str, dict]:
     if not path:
         return {}
     with path.open(encoding="utf-8") as fh:
-        return {r["variant_id"]: r for r in csv.DictReader(fh) if r.get("block") == block}
+        reader = csv.DictReader(fh)
+        fields = set(reader.fieldnames or [])
+        missing = {"variant_id", "block"} - fields
+        if missing:
+            raise ValueError(f"{path.name} has no {', '.join(sorted(missing))} column")
+        return {r["variant_id"]: r for r in reader if r.get("block") == block}
 
 
 def load_moi(path: Path | None) -> dict[str, str]:
     if not path:
         return {}
     with path.open(encoding="utf-8") as fh:
-        return {r["variant_id"]: r.get("moi_status", "") for r in csv.DictReader(fh)}
+        reader = csv.DictReader(fh)
+        fields = set(reader.fieldnames or [])
+        missing = {"variant_id", "moi_status"} - fields
+        if missing:
+            raise ValueError(f"{path.name} has no {', '.join(sorted(missing))} column")
+        return {r["variant_id"]: r.get("moi_status", "") for r in reader}
 
 
 # --------------------------------------------------------------------- core
 def rank(cands: list[dict], W: dict, t_rows: dict, p_rows: dict, moi: dict, enable_p: bool,
-         case_id: str, retrieved: str) -> dict:
+         case_id: str, retrieved: str, candidates_name: str = "candidates.csv") -> dict:
     validate(cands)
     ledger, scored = [], []
     for c in sorted(cands, key=lambda r: r["variant_id"]):
@@ -221,7 +239,7 @@ def rank(cands: list[dict], W: dict, t_rows: dict, p_rows: dict, moi: dict, enab
             ledger.append({"case_id": case_id, "variant_id": vid, "block": name, "field": name, "raw_value": raw,
                            "rule": rule, "points": pts, "status": status, "source": src,
                            "source_version": c.get("gnomad_version", "") if name in "RG" else "",
-                           "query_or_file": "candidates.csv", "retrieved_at": retrieved})
+                           "query_or_file": candidates_name, "retrieved_at": retrieved})
         for name, rows, enabled in (("P", p_rows, enable_p), ("T", t_rows, True)):
             if not enabled:
                 continue
@@ -293,9 +311,12 @@ def write_outputs(out: Path, res: dict, enable_p: bool, repro_args: list, demo: 
               "score_semantics": "experimental additive prioritisation score; not a probability of causality",
               "disclaimer": DISCLAIMER}
     (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    wf = provenance.get("weights_file") or {}
+    weights_note = f"{wf['file']} (sha256 {wf['sha256'][:12]})" if wf else "default WEIGHTS (no --weights file)"
     lines = ["# Rare Variant Ranker Report", "",
              f"**Case**: {case_id}{' (SYNTHETIC DEMO)' if demo else ''} | **Candidates**: {len(res['ranked'])} | "
-             f"**Blocks**: baseline = {' + '.join(b for b in blocks if b != 'T')}; cell-type = baseline + T  ", "",
+             f"**Blocks**: baseline = {' + '.join(b for b in blocks if b != 'T')}; cell-type = baseline + T  ",
+             f"**Weights**: {weights_note}  ", "",
              "| cell-type rank | baseline rank | delta | variant | gene | " + " | ".join(blocks) + " | total | evidence |",
              "|" + "---|" * (7 + len(blocks))]
     for s in res["ranked"]:
@@ -312,6 +333,10 @@ def write_outputs(out: Path, res: dict, enable_p: bool, repro_args: list, demo: 
                      f"{t_row.get('raw_value', '-') or '-'}; {t_row.get('source', '')}).")
     if not moved:
         lines.append("- No rank changes: cell-type context did not alter the order for this case.")
+    top = res["ranked"][0] if res["ranked"] else None
+    if top and top["delta_rank"] == 0:
+        lines.append(f"- **{top['variant_id']} ({top['gene_symbol']})** remains rank 1 in both rankings; "
+                     f"cell-type points {top['points_T']:+g} ({top['status_T']}).")
     lines += ["", "ClinVar labels are carried for display only and are not part of any score. "
               "Missing evidence scores 0 and is listed; it is never treated as evidence against a variant.",
               "The total is an experimental prioritisation score, not a probability of causality.", "",
@@ -320,7 +345,7 @@ def write_outputs(out: Path, res: dict, enable_p: bool, repro_args: list, demo: 
     files += [out / "result.json", out / "report.md"]
     (out / "reproducibility").mkdir(exist_ok=True)
     if write_portable_commands_sh is not None:
-        write_portable_commands_sh(
+        commands = write_portable_commands_sh(
             out,
             ReproCommand(
                 script_path=Path("skills/rare-variant-ranker/rare_variant_ranker.py"),
@@ -329,8 +354,8 @@ def write_outputs(out: Path, res: dict, enable_p: bool, repro_args: list, demo: 
             ),
             repo_root=REPO_ROOT,
         )
-        write_environment_yml(out, "clawbio-rare-variant-ranker", ["matplotlib>=3.8", "pyyaml>=6.0"])
-        write_checksums(files, out, anchor=out)
+        environment = write_environment_yml(out, "clawbio-rare-variant-ranker", ["matplotlib>=3.8", "pyyaml>=6.0"])
+        write_checksums([*files, commands, environment], out, anchor=out)
 
 
 def _rank_plot(path: Path, ranked: list[dict]) -> None:
@@ -381,6 +406,28 @@ tr.down td:nth-child(3){{color:#c62828;font-weight:bold}}table.ev{{font-size:12p
 
 
 # --------------------------------------------------------------------- CLI
+def load_weights(path: Path | None) -> dict:
+    W = json.loads(json.dumps(WEIGHTS))
+    if not path:
+        return W
+    import yaml
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise ValueError(f"invalid weights YAML: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("weights YAML must be a mapping")
+    for block, values in data.items():
+        if block not in W:
+            raise ValueError(f"unknown weights block {block!r}")
+        if not isinstance(values, dict):
+            raise ValueError(f"weights block {block!r} must be a mapping")
+        if block == "G" and "loeuf_threshold" in values and not isinstance(values["loeuf_threshold"], dict):
+            raise ValueError("G.loeuf_threshold must map v2/v4 to thresholds")
+        W[block].update(values)
+    return W
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     p = argparse.ArgumentParser(description="Transparent rare-variant ranking (ClawBio).")
@@ -401,17 +448,21 @@ def main(argv: list[str] | None = None) -> int:
         a.case_id = "SYNTHETIC_CASE_01"
     if not a.input:
         p.error("--input is required (or --demo)")
-    W = json.loads(json.dumps(WEIGHTS))
-    if a.weights:
-        import yaml
-        for blk, vals in (yaml.safe_load(a.weights.read_text()) or {}).items():
-            W.setdefault(blk, {}).update(vals)
-    with a.input.open(encoding="utf-8") as fh:
-        cands = [dict(r) for r in csv.DictReader(fh)]
+    unknown = set(a.enable_block) - {"P"}
+    if unknown:
+        p.error(f"unknown --enable-block {sorted(unknown)}; only P is optional")
     enable_p = "P" in a.enable_block
-    retrieved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    res = rank(cands, W, load_evidence(a.celltype_evidence, "T"), load_evidence(a.phenotype_evidence, "P"),
-               load_moi(a.moi_consistency), enable_p, a.case_id, retrieved)
+    try:
+        W = load_weights(a.weights)
+        with a.input.open(encoding="utf-8") as fh:
+            cands = [dict(r) for r in csv.DictReader(fh)]
+        retrieved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        res = rank(cands, W, load_evidence(a.celltype_evidence, "T"), load_evidence(a.phenotype_evidence, "P"),
+                   load_moi(a.moi_consistency), enable_p, a.case_id, retrieved,
+                   candidates_name=a.input.name)
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"rare-variant-ranker: {exc}", file=sys.stderr)
+        return 2
     a.output.mkdir(parents=True, exist_ok=True)
     provenance = {
         "input": _file_prov(a.input),
@@ -423,6 +474,12 @@ def main(argv: list[str] | None = None) -> int:
     if ReproPath is not None:
         if a.demo:
             repro_args = ["--demo", "--output", ReproPath(a.output, anchor="output_dir")]
+            if a.phenotype_evidence:
+                repro_args += ["--phenotype-evidence", ReproPath(a.phenotype_evidence, anchor="auto")]
+            if a.weights:
+                repro_args += ["--weights", ReproPath(a.weights, anchor="auto")]
+            for b in a.enable_block:
+                repro_args += ["--enable-block", b]
         else:
             repro_args = ["--input", ReproPath(a.input, anchor="auto"), "--case-id", a.case_id,
                           "--output", ReproPath(a.output, anchor="output_dir")]

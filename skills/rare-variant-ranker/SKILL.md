@@ -23,7 +23,7 @@ metadata:
       type: file
       format:
         - csv
-      description: Annotated candidate variants (docs/data_contracts.md section 1)
+      description: Annotated candidate variants (variant_id, coordinates, gene, consequence, evidence columns)
       required: true
     - name: celltype_evidence
       type: file
@@ -41,7 +41,7 @@ metadata:
       type: file
       format:
         - yaml
-      description: Block rules, thresholds and caps (config/weights.yaml)
+      description: Optional YAML overriding the default WEIGHTS (block rules, thresholds and caps)
       required: false
   outputs:
     - name: ranked_variants
@@ -84,6 +84,8 @@ metadata:
       description: SYNTHETIC 12-variant candidate list with deliberate missing fields
     - path: examples/synthetic_celltype_evidence.csv
       description: SYNTHETIC block-T rows
+    - path: examples/synthetic_moi_consistency.csv
+      description: SYNTHETIC MOI consistency rows
   endpoints:
     cli: python skills/rare-variant-ranker/rare_variant_ranker.py --input {candidates} --output {output_dir}
   openclaw:
@@ -99,6 +101,8 @@ metadata:
     install:
       - kind: pip
         package: pyyaml
+      - kind: pip
+        package: matplotlib
     trigger_keywords:
       - rank candidate variants
       - prioritise variants for this proband
@@ -132,7 +136,7 @@ You are **Rare Variant Ranker**, a specialised ClawBio agent for explainable can
 
 - **Without it**: Rankings are opaque composite scores; nobody can tell which evidence moved a variant, or what was missing.
 - **With it**: Every rank is a sum of visible points, each pointing to its source (slide 10: "The score can be rebuilt from the table").
-- **Why ClawBio**: The rules come from cited thresholds (AlphaMissense, SpliceAI, gnomAD constraint) and a versioned `weights.yaml`. The model never produces a number.
+- **Why ClawBio**: The rules come from cited thresholds (AlphaMissense, SpliceAI, gnomAD constraint) and the versioned `WEIGHTS` defaults, overridable with `--weights`. The model never produces a number.
 
 ## Core Capabilities
 
@@ -158,7 +162,7 @@ You are **Rare Variant Ranker**, a specialised ClawBio agent for explainable can
 |--------|-----------|-----------------|---------|
 | Candidates | `.csv` | `variant_id, chrom, pos, ref, alt, gene_symbol, consequence` (+ optional evidence columns) | `examples/synthetic_candidates.csv` |
 | Block-T evidence | `.csv` | `variant_id, block=T, points, status, source` | output of `celltype-variant-weighter` |
-| Weights | `.yaml` | block thresholds and caps | `config/weights.yaml` |
+| Weights | `.yaml` | optional block overrides; defaults in `WEIGHTS` | `custom_weights.yaml` |
 
 ## Workflow
 
@@ -170,13 +174,14 @@ When the user asks to rank candidates:
    - AF < 1e-4 → +1.5; < 1e-3 → +1; < 1e-2 → 0; ≥ 1e-2 → −3;
    - empty AF → 0 with `MISSING`.
 3. **Block C** *(prescriptive, block maximum)*:
-   - `loftee = HC` → +3;
+   - LoF with `loftee = HC` → +3; LC → +1; no LOFTEE value → +2;
    - missense with AlphaMissense > 0.564 → +2; 0.34–0.564 → +1;
-   - `spliceai_max` ≥ 0.5 → +2;
+   - `spliceai_max` ≥ 0.5 → +2; 0.2–0.5 → +1;
    - otherwise 0.
 4. **Block G** *(prescriptive)*:
    - LoF variant and LOEUF below the version-specific threshold → +1;
    - missense variant and `mis_z` > 3.09 → +1.
+   - A missing or unrecognised `gnomad_version` cannot choose the LOEUF threshold, so a LoF gets 0 with `MISSING`.
 5. **Block I** *(prescriptive)*:
    - `de_novo` → +2; `biallelic_hom` / `compound_het` / `hemizygous` → +2; `inherited_het` / `unknown` → 0.
    - If `moi_consistency.csv` is supplied and the status is `INCONSISTENT`, block I = 0 with `status = MOI_INCONSISTENT`. The variant is kept and flagged, never dropped.
@@ -190,7 +195,7 @@ When the user asks to rank candidates:
 # Baseline + cell-type ranking
 python skills/rare-variant-ranker/rare_variant_ranker.py \
   --input candidates.csv --celltype-evidence evidence_rows.csv \
-  --weights config/weights.yaml --case-id CASE01 --output <dir>
+  --weights custom_weights.yaml --case-id CASE01 --output <dir>
 
 # Baseline only
 python skills/rare-variant-ranker/rare_variant_ranker.py --input candidates.csv --output <dir>
@@ -225,8 +230,8 @@ Expected output: 12 **synthetic** candidates ranked twice, with 8 rank changes c
 - AlphaMissense > 0.564 likely pathogenic; 0.34–0.564 ambiguous (source: Cheng et al., *Science*, 2023)
 - SpliceAI Δ ≥ 0.5 (source: recommended cut-off, Jaganathan et al., *Cell*, 2019)
 - Missense Z > 3.09 (source: Samocha et al., *Nature Genetics*, 2014)
-- LOEUF threshold is **version-specific** (0.35 used for gnomAD v2.1.1; gnomAD's v4 guidance differs). Read it from `weights.yaml` keyed by `gnomad_version` (source: gnomAD documentation; verify for the pinned version)
-- AF bands and all point values: **experimental defaults**, configurable in `weights.yaml`
+- LOEUF threshold is **version-specific** (0.35 for gnomAD v2.1.1; 0.6 for v4). Read it from `WEIGHTS["G"]["loeuf_threshold"]` keyed by `gnomad_version` (source: gnomAD documentation). A missing or unrecognised version yields `MISSING`.
+- AF bands and all point values: **experimental defaults** in `WEIGHTS`; override with `--weights`.
 
 ## Example Queries
 
@@ -239,7 +244,7 @@ Expected output: 12 **synthetic** candidates ranked twice, with 8 rank changes c
 ```markdown
 # Rare Variant Ranker Report (SYNTHETIC DEMO, illustrative values)
 
-**Case**: SYNTHETIC_CASE_01 · **Candidates**: 12 · **Weights**: config/weights.yaml (sha256 recorded)
+**Case**: SYNTHETIC_CASE_01 · **Candidates**: 12 · **Weights**: default WEIGHTS (no --weights file)
 
 | cell-type rank | baseline rank | Δ | variant_id | gene | R | C | G | I | T | total | evidence |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -287,13 +292,14 @@ output_directory/
 - **You will want to take the highest AF at a multi-allelic site.** Do not. Evidence for one ALT must never be read from another; split sites upstream.
 - **You will want to infer inheritance from the gene's disease model.** Do not. Use only the trio-derived `inheritance` column; otherwise `unknown`.
 - **You will want to call the total a probability.** Do not. It is an experimental, additive prioritisation score.
+- **You will want to assume a missing gnomAD version is v4.** Do not. Without a recognised `gnomad_version`, the LOEUF threshold is unknown and block G is `MISSING`.
 
 ## Safety
 
 - **Local-first**: Pure local computation on supplied annotations
 - **Disclaimer**: Every report includes the ClawBio medical disclaimer
 - **Audit trail**: Ledger + weights checksum + input checksums in the reproducibility bundle
-- **No hallucinated science**: Every threshold is either cited or labelled experimental in `weights.yaml`
+- **No hallucinated science**: Every threshold is either cited or labelled experimental in `WEIGHTS` or the supplied `--weights` YAML
 
 ## Agent Boundary
 
