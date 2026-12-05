@@ -2222,6 +2222,29 @@
       ]
     },
     {
+      "name": "rare-variant-ranker",
+      "slug": "rare-variant-ranker",
+      "license": "MIT",
+      "description": "Rank a proband's candidate variants with a transparent experimental points score (rarity, consequence, gene intolerance, inheritance), optionally adding block-T cell-type evidence, and report baseline vs cell-type ranks, rank change, missing evidence and a fully rebuildable evidence ledger.",
+      "version": "0.1.0",
+      "trigger_keywords": [
+        "rank candidate variants",
+        "prioritise variants for this proband",
+        "rare disease variant ranking",
+        "baseline vs cell type ranking",
+        "which variant first",
+        "evidence ledger"
+      ],
+      "tags": [
+        "variant-prioritisation",
+        "rare-disease",
+        "evidence-ledger",
+        "explainability",
+        "gnomad",
+        "vep"
+      ]
+    },
+    {
       "name": "recombinator",
       "slug": "recombinator",
       "license": "MIT",

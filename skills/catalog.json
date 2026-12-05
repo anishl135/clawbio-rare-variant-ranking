@@ -1,7 +1,7 @@
 {
   "version": "1.0.0",
   "generated_by": "scripts/generate_catalog.py",
-  "skill_count": 111,
+  "skill_count": 112,
   "galaxy_tool_count": 8182,
   "skills": [
     {
@@ -4120,6 +4120,51 @@
       "license": "MIT",
       "model_license": "",
       "data_license": ""
+    },
+    {
+      "name": "rare-variant-ranker",
+      "cli_alias": "rvrank",
+      "description": "Rank a proband's candidate variants with a transparent experimental points score (rarity, consequence, gene intolerance, inheritance), optionally adding block-T cell-type evidence, and report baseline vs cell-type ranks, rank change, missing evidence and a fully rebuildable evidence ledger.",
+      "version": "0.1.0",
+      "status": "planned",
+      "maturity_tier": "cli-registered",
+      "maturity_evidence": {
+        "has_skill_md": true,
+        "has_script": true,
+        "has_tests": true,
+        "has_demo": true,
+        "cli_registered": true,
+        "benchmark_validated": false
+      },
+      "has_script": true,
+      "has_tests": true,
+      "has_demo": true,
+      "demo_command": "python clawbio.py run rvrank --demo",
+      "dependencies": [
+        "python>=3.12",
+        "pyyaml>=6.0",
+        "matplotlib>=3.8"
+      ],
+      "tags": [
+        "variant-prioritisation",
+        "rare-disease",
+        "evidence-ledger",
+        "explainability",
+        "gnomad",
+        "vep"
+      ],
+      "trigger_keywords": [
+        "rank candidate variants",
+        "prioritise variants for this proband",
+        "rare disease variant ranking",
+        "baseline vs cell type ranking",
+        "which variant first",
+        "evidence ledger"
+      ],
+      "chaining_partners": [],
+      "license": "MIT",
+      "model_license": "",
+      "data_license": "MIT (bundled synthetic demo fixtures)."
     },
     {
       "name": "recombinator",

@@ -1350,6 +1350,14 @@ SKILLS = {
         "extra_path_flags": {"--reference", "--columns"},
         "accepts_genotypes": False,
     },
+    "rvrank": {
+        "script": SKILLS_DIR / "rare-variant-ranker" / "rare_variant_ranker.py",
+        "extra_path_flags": {"--celltype-evidence", "--phenotype-evidence", "--moi-consistency", "--weights"},
+        "demo_args": ["--demo"],
+        "description": "Rare variant ranker (transparent points score, baseline vs cell-type ranks, evidence ledger)",
+        "allowed_extra_flags": {"--celltype-evidence", "--phenotype-evidence", "--moi-consistency", "--enable-block", "--weights", "--case-id"},
+        "accepts_genotypes": False,
+    },
 }
 
 

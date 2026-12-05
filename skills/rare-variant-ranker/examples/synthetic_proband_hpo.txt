@@ -1,0 +1,6 @@
+# SYNTHETIC proband. '!' marks an excluded (absent) phenotype.
+HP:9000102
+HP:9000103
+HP:9000199
+HP:0003593
+!HP:9000201
