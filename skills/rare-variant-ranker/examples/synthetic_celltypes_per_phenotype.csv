@@ -1,0 +1,5 @@
+hpo_id,hpo_label,cell_type,cl_id,atlas,n_genes_in_set,fold_enrichment,p_value,q_value,method,excluded_genes,status
+HP:9000101,SYNTHETIC seizure,inhibitory neuron,UNMAPPED,synthetic_single_cell_type.tsv,12,3.1,0.0001,0.002,B_bootstrap(n_boot=10000),,SIGNIFICANT
+HP:9000101,SYNTHETIC seizure,excitatory neuron,UNMAPPED,synthetic_single_cell_type.tsv,12,1.9,0.0004,0.006,B_bootstrap(n_boot=10000),,SIGNIFICANT
+HP:9000102,SYNTHETIC focal seizure,,,synthetic_single_cell_type.tsv,2,,,,,,TERM_TOO_SMALL
+HP:9000103,SYNTHETIC developmental delay,,,synthetic_single_cell_type.tsv,10,,,,,,NO_CELL_TYPE_FOUND
