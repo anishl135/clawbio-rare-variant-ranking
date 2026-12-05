@@ -1404,6 +1404,29 @@
       ]
     },
     {
+      "name": "hpo-celltype-mapper",
+      "slug": "hpo-celltype-mapper",
+      "license": "MIT",
+      "description": "Map each proband HPO term to the cell types whose expression is significantly enriched for that term's gene set (published phenotype-to-cell-type table, or an EWCE-style bootstrap on a single-cell atlas), with p, FDR and an explicit NO_CELL_TYPE_FOUND result when nothing passes.",
+      "version": "0.1.0",
+      "trigger_keywords": [
+        "phenotype to cell type",
+        "hpo cell types",
+        "which cell types explain this phenotype",
+        "cell types behind the phenotype",
+        "expression weighted cell type enrichment",
+        "ewce hpo"
+      ],
+      "tags": [
+        "hpo",
+        "cell-type",
+        "single-cell",
+        "enrichment",
+        "rare-disease",
+        "ewce"
+      ]
+    },
+    {
       "name": "igv-validator",
       "slug": "igv-validator",
       "license": "MIT",

@@ -1350,6 +1350,14 @@ SKILLS = {
         "extra_path_flags": {"--reference", "--columns"},
         "accepts_genotypes": False,
     },
+    "hpo2cell": {
+        "script": SKILLS_DIR / "hpo-celltype-mapper" / "hpo_celltype_mapper.py",
+        "extra_path_flags": {"--hpo-obo", "--association-table", "--specificity-source", "--gene-annotations", "--cl-map"},
+        "demo_args": ["--demo"],
+        "description": "HPO cell-type mapper (phenotype -> significant cell types, EWCE-style, explicit negatives)",
+        "allowed_extra_flags": {"--hpo-obo", "--association-table", "--specificity-source", "--gene-annotations", "--cl-map", "--exclude-genes", "--fdr", "--min-genes", "--min-expr", "--n-boot", "--boot-max-genes", "--seed"},
+        "accepts_genotypes": False,
+    },
 }
 
 

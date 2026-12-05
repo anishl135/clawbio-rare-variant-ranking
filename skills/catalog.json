@@ -1,7 +1,7 @@
 {
   "version": "1.0.0",
   "generated_by": "scripts/generate_catalog.py",
-  "skill_count": 111,
+  "skill_count": 112,
   "galaxy_tool_count": 8182,
   "skills": [
     {
@@ -2599,6 +2599,52 @@
       "license": "MIT",
       "model_license": "",
       "data_license": ""
+    },
+    {
+      "name": "hpo-celltype-mapper",
+      "cli_alias": "hpo2cell",
+      "description": "Map each proband HPO term to the cell types whose expression is significantly enriched for that term's gene set (published phenotype-to-cell-type table, or an EWCE-style bootstrap on a single-cell atlas), with p, FDR and an explicit NO_CELL_TYPE_FOUND result when nothing passes.",
+      "version": "0.1.0",
+      "status": "planned",
+      "maturity_tier": "cli-registered",
+      "maturity_evidence": {
+        "has_skill_md": true,
+        "has_script": true,
+        "has_tests": true,
+        "has_demo": true,
+        "cli_registered": true,
+        "benchmark_validated": false
+      },
+      "has_script": true,
+      "has_tests": true,
+      "has_demo": true,
+      "demo_command": "python clawbio.py run hpo2cell --demo",
+      "dependencies": [
+        "python>=3.12",
+        "numpy>=1.26",
+        "scipy>=1.11",
+        "matplotlib>=3.8"
+      ],
+      "tags": [
+        "hpo",
+        "cell-type",
+        "single-cell",
+        "enrichment",
+        "rare-disease",
+        "ewce"
+      ],
+      "trigger_keywords": [
+        "phenotype to cell type",
+        "hpo cell types",
+        "which cell types explain this phenotype",
+        "cell types behind the phenotype",
+        "expression weighted cell type enrichment",
+        "ewce hpo"
+      ],
+      "chaining_partners": [],
+      "license": "MIT",
+      "model_license": "",
+      "data_license": "MIT (bundled synthetic demo fixtures). External optional inputs: HPO annotations under HPO licence (https://hpo.jax.org/license) and Human Protein Atlas single-cell data under CC BY-SA 4.0, not bundled."
     },
     {
       "name": "igv-validator",
