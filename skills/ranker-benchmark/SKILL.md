@@ -277,6 +277,7 @@ output_directory/
 - **Phenopacket variants may be on GRCh37.** Check the assembly and exclude or explicitly lift over; never mix assemblies.
 - **Random decoys are easier than real exomes.** State this limitation; do not extrapolate to clinical performance.
 - **The benchmark imports whatever sibling skill copies sit in its tree.** Do not cite its numbers as fixed-pipeline evidence until the fixed skill branches are integrated and the benchmark is re-run.
+- **The benchmark's variant evidence is synthetic.** It does not consume `variant-annotation` output; see `docs/data_contracts.md` for the VCF → candidates bridge and the evidence the annotator does not provide.
 - **Do not claim the benchmark tests `hpo-term-reader`.** It treats the manifest's observed terms as validated; the CLI-level pipeline test covers the term-reader.
 - **The pilot scores observed terms only.** `hpo_excluded` is retained in the manifest for future off-target checks and is not used by v0.1.0.
 
