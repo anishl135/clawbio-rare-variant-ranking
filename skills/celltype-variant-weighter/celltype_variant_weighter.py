@@ -15,6 +15,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -64,20 +65,25 @@ EVIDENCE_COLS = ["case_id", "variant_id", "block", "field", "raw_value", "rule",
 class WeighterAtlas:
     def __init__(self, path: Path, min_expr: float = 1.0):
         vals: dict[str, dict[str, float]] = {}
+        gene_ids: dict[str, str] = {}
         with path.open(encoding="utf-8") as fh:
             reader = csv.DictReader(fh, delimiter="\t")
-            col = next((c for c in ("nTPM", "nCPM", "TPM", "value") if c in reader.fieldnames), None)
+            fields = reader.fieldnames or []
+            col = next((c for c in ("nTPM", "nCPM", "TPM", "value") if c in fields), None)
             if col is None:
                 raise ValueError(f"no expression column in {path.name}")
             for row in reader:
                 sym, ct = (row.get("Gene name") or "").strip(), (row.get("Cell type") or "").strip()
+                gid = normalise_gene_id(row.get("Gene") or "")
                 try:
-                    v = float(row[col])
-                except ValueError:
+                    v = float(row.get(col) or "")
+                except (TypeError, ValueError):
                     continue
                 if sym and ct:
                     d = vals.setdefault(sym, {})
                     d[ct] = d.get(ct, 0.0) + v
+                    if gid:
+                        gene_ids.setdefault(sym, gid)
         self.cell_types = sorted({c for d in vals.values() for c in d})
         ci = {c: i for i, c in enumerate(self.cell_types)}
         genes = sorted(vals)
@@ -89,8 +95,71 @@ class WeighterAtlas:
         self.genes = [g for g, k in zip(genes, keep) if k]
         self.spec = mat[keep] / mat[keep].sum(axis=1, keepdims=True)
         self.index = {g: i for i, g in enumerate(self.genes)}
+        self.gene_ids: dict[str, int] = {}
+        for i, g in enumerate(self.genes):
+            gid = gene_ids.get(g)
+            if gid:
+                self.gene_ids.setdefault(gid, i)
         self.sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
         self.label = path.name
+
+
+def normalise_gene_id(value: str) -> str:
+    """Normalise an Ensembl-style gene ID by dropping its version suffix."""
+    value = (value or "").strip()
+    if value.upper().startswith("ENSG") and "." in value:
+        return value.split(".", 1)[0].upper()
+    return value
+
+
+def resolve_candidate_gene(candidate: dict, atlas: WeighterAtlas) -> tuple[str, int | None, str]:
+    """Return (output gene key, atlas row index, match source).
+
+    Join on the stable gene ID first, then on the gene symbol. When resolved,
+    the key is the atlas's canonical symbol; an unmatched candidate keeps its
+    own symbol, gene ID or variant ID so it is still reported.
+    """
+    sym = (candidate.get("gene_symbol") or "").strip()
+    gid = normalise_gene_id(candidate.get("gene_id") or "")
+    if gid and gid in atlas.gene_ids:
+        gi = atlas.gene_ids[gid]
+        return atlas.genes[gi], gi, "gene_id"
+    if sym and sym in atlas.index:
+        return sym, atlas.index[sym], "gene_symbol"
+    return sym or gid or (candidate.get("variant_id") or "").strip(), None, "unmatched"
+
+
+def compute_term_weights(terms: list[str], ic: dict[str, float]) -> tuple[dict[str, float], dict[str, str], bool]:
+    """Return (omega, dropped, fallback).
+
+    No IC table means equal weights, the documented optional-input behaviour.
+    With an IC table, only finite positive ICs count; missing, zero, negative
+    and non-finite terms are dropped. If no term has a positive IC, equal
+    weights are used and `fallback` is True.
+    """
+    if not terms:
+        return {}, {}, False
+    if not ic:
+        return {t: 1.0 / len(terms) for t in terms}, {}, False
+    usable: dict[str, float] = {}
+    dropped: dict[str, str] = {}
+    for term in terms:
+        if term not in ic:
+            dropped[term] = "missing_ic"
+            continue
+        value = ic[term]
+        if not math.isfinite(value):
+            dropped[term] = "invalid_ic"
+        elif value > 0:
+            usable[term] = value
+        elif value == 0:
+            dropped[term] = "zero_ic"
+        else:
+            dropped[term] = "negative_ic"
+    if not usable:
+        return {t: 1.0 / len(terms) for t in terms}, {}, True
+    total = sum(usable.values())
+    return {t: usable[t] / total for t in terms if t in usable}, dropped, False
 
 
 def load_celltypes(path: Path) -> dict[str, list[str]]:
@@ -102,6 +171,22 @@ def load_celltypes(path: Path) -> dict[str, list[str]]:
             if row.get("status") == "SIGNIFICANT" and row.get("cell_type"):
                 sig[t].append(row["cell_type"].strip())
     return sig
+
+
+def load_celltype_atlas(path: Path) -> set[str]:
+    """Return the atlas basenames recorded in the mapper output."""
+    with path.open(encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        if not reader.fieldnames or "atlas" not in reader.fieldnames:
+            raise ValueError(f"{path.name} has no 'atlas' column; cannot verify atlas consistency")
+        atlases = set()
+        for row in reader:
+            value = (row.get("atlas") or "").strip()
+            if value:
+                atlases.add(Path(value).name)
+    if not atlases:
+        raise ValueError(f"{path.name} has no atlas values; cannot verify atlas consistency")
+    return atlases
 
 
 def load_ic(path: Path | None) -> dict[str, float]:
@@ -127,51 +212,55 @@ def weigh(candidates: list[dict], celltypes: dict[str, list[str]], ic: dict[str,
           params: dict, case_id: str, version: str, retrieved: str) -> dict:
     contributing = {t: [c for c in cts if c in atlas.cell_types] for t, cts in celltypes.items()}
     contributing = {t: cts for t, cts in contributing.items() if cts}
-    relevant = sorted({c for cts in contributing.values() for c in cts})
+    omega, ic_dropped, ic_fallback = compute_term_weights(sorted(contributing), ic)
+    used = {t: contributing[t] for t in omega}
+    relevant = sorted({c for cts in used.values() for c in cts})
     genes_out: dict[str, dict] = {}
-    if contributing:
-        raw_w = {t: (ic.get(t) if ic.get(t) else 1.0) for t in contributing}
-        tot = sum(raw_w.values())
-        omega = {t: raw_w[t] / tot for t in contributing}
+    if used:
         wvec = np.zeros(len(atlas.cell_types))
-        for t, cts in contributing.items():
+        for t, cts in used.items():
             for c in cts:
                 wvec[atlas.cell_types.index(c)] += omega[t] / len(cts)
         ct_all = atlas.spec @ wvec
     else:
-        omega, ct_all = {}, None
+        ct_all = None
     rel_idx = [atlas.cell_types.index(c) for c in relevant]
-    for sym in sorted({c["gene_symbol"] for c in candidates}):
-        row = {"gene_symbol": sym, "ct_score": None, "percentile": None, "top_relevant_cell_type": "",
+    resolved = [(c, *resolve_candidate_gene(c, atlas)) for c in candidates]
+    for _c, key, gi, _match in resolved:
+        if key in genes_out:
+            continue
+        row = {"gene_symbol": key, "ct_score": None, "percentile": None, "top_relevant_cell_type": "",
                "top_overall_cell_type": "", "top_overall_share": None, "points_T": 0.0, "status": ""}
-        if not contributing:
+        if not used:
             row["status"] = "NO_CELL_TYPE_CONTEXT"
-        elif sym not in atlas.index:
+        elif gi is None:
             row["status"] = "GENE_NOT_IN_ATLAS"
         else:
-            gi = atlas.index[sym]
             s = atlas.spec[gi]
             score = float(ct_all[gi])
             pct = percentile(score, ct_all)
             top = int(np.argmax(s))
+            top_ct = atlas.cell_types[top]
+            off_target = top_ct not in relevant and float(s[top]) >= params["concentration"]
             row.update({"ct_score": round(score, 5), "percentile": round(pct, 2),
                         "top_relevant_cell_type": relevant[int(np.argmax(s[rel_idx]))] if rel_idx else "",
-                        "top_overall_cell_type": atlas.cell_types[top], "top_overall_share": round(float(s[top]), 3)})
-            if pct >= params["percentile_strong"]:
+                        "top_overall_cell_type": top_ct, "top_overall_share": round(float(s[top]), 3)})
+            if off_target:
+                row["points_T"], row["status"] = params["points_unrelated"], "CONCENTRATED_UNRELATED"
+            elif pct >= params["percentile_strong"]:
                 row["points_T"], row["status"] = params["points_strong"], "OK"
             elif pct >= params["percentile_moderate"]:
                 row["points_T"], row["status"] = params["points_moderate"], "OK"
-            elif atlas.cell_types[top] not in relevant and s[top] >= params["concentration"]:
-                row["points_T"], row["status"] = params["points_unrelated"], "CONCENTRATED_UNRELATED"
             else:
                 row["status"] = "OK"
-        genes_out[sym] = row
+        genes_out[key] = row
+    genes_out = dict(sorted(genes_out.items()))
     evidence = []
-    rule = (f"percentile>={params['percentile_strong']:g}:+{params['points_strong']:g}; "
-            f">={params['percentile_moderate']:g}:+{params['points_moderate']:g}; "
-            f"top cell type unrelated & share>={params['concentration']:g}:{params['points_unrelated']:g}; else 0")
-    for c in sorted(candidates, key=lambda r: r["variant_id"]):
-        g = genes_out[c["gene_symbol"]]
+    rule = (f"top cell type unrelated & share>={params['concentration']:g}:{params['points_unrelated']:g}; "
+            f"percentile>={params['percentile_strong']:g}:+{params['points_strong']:g}; "
+            f">={params['percentile_moderate']:g}:+{params['points_moderate']:g}; else 0")
+    for c, key, _gi, _match in sorted(resolved, key=lambda item: item[0]["variant_id"]):
+        g = genes_out[key]
         evidence.append({"case_id": case_id, "variant_id": c["variant_id"], "block": "T",
                          "field": "celltype_specificity_percentile",
                          "raw_value": "" if g["percentile"] is None else g["percentile"], "rule": rule,
@@ -180,7 +269,7 @@ def weigh(candidates: list[dict], celltypes: dict[str, list[str]], ic: dict[str,
                          "source_version": version, "query_or_file": "celltypes_per_phenotype.csv",
                          "retrieved_at": retrieved})
     return {"genes": genes_out, "evidence": evidence, "relevant": relevant, "omega": omega,
-            "n_background": len(atlas.genes)}
+            "ic_dropped": ic_dropped, "ic_fallback": ic_fallback, "n_background": len(atlas.genes)}
 
 
 def _csv(path: Path, rows: list[dict], cols: list[str]) -> None:
@@ -207,24 +296,32 @@ def write_outputs(out: Path, res: dict, atlas: WeighterAtlas, params: dict, repr
               "input": label, "atlas": atlas.label, "atlas_sha256": atlas.sha256,
               "reference_provenance": provenance, "params": params,
               "relevant_cell_types": res["relevant"], "term_weights": res["omega"],
+              "term_weights_dropped": res["ic_dropped"], "term_weights_fallback": res["ic_fallback"],
               "background_genes": res["n_background"], "genes": res["genes"], "disclaimer": DISCLAIMER}
     (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     lines = ["# Cell-Type Variant Weighter Report", "",
              f"**Input**: {label}{' (SYNTHETIC DEMO)' if demo else ''}  ",
              f"**Atlas**: {atlas.label} ({res['n_background']} expressed genes = null population)  ",
              f"**Relevant cell types**: {', '.join(res['relevant']) or 'none (NO_CELL_TYPE_CONTEXT)'}  ",
-             f"**Term weights (IC-normalised)**: {', '.join(f'{t}={w:.2f}' for t, w in res['omega'].items()) or '-'}  ", "",
-             "| gene | CT percentile | top relevant cell type | top overall cell type (share) | points_T | status |",
-             "|---|---|---|---|---|---|"]
+             f"**Term weights (IC-normalised)**: {', '.join(f'{t}={w:.2f}' for t, w in res['omega'].items()) or '-'}  "]
+    if res["ic_dropped"]:
+        dropped = ", ".join(f"{t} ({why})" for t, why in res["ic_dropped"].items())
+        lines.append(f"**Terms dropped from weighting**: {dropped}  ")
+    if res["ic_fallback"]:
+        lines.append("**IC fallback**: no contributing term had a positive IC; equal weights used  ")
+    lines += ["",
+              "| gene | CT percentile | top relevant cell type | top overall cell type (share) | points_T | status |",
+              "|---|---|---|---|---|---|"]
     for g in res["genes"].values():
         pct = "-" if g["percentile"] is None else f"{g['percentile']:.1f}"
         share = "" if g["top_overall_share"] is None else f" ({g['top_overall_share']:.2f})"
         lines.append(f"| {g['gene_symbol']} | {pct} | {g['top_relevant_cell_type'] or '-'} | "
                      f"{(g['top_overall_cell_type'] or '-') + share} | {g['points_T']:+g} | {g['status']} |")
-    lines += ["", "Points: percentile against all expressed atlas genes; thresholds are experimental defaults "
-              f"({params['percentile_strong']:g}th -> +{params['points_strong']:g}, {params['percentile_moderate']:g}th -> "
-              f"+{params['points_moderate']:g}; expression concentrated (share >= {params['concentration']:g}) in an "
-              f"unrelated cell type -> {params['points_unrelated']:g}). Broad expression is never penalised.", "",
+    lines += ["", "Points: expression concentrated (share >= "
+              f"{params['concentration']:g}) in an unrelated cell type -> {params['points_unrelated']:g}; otherwise "
+              f"percentile against all expressed atlas genes ({params['percentile_strong']:g}th -> "
+              f"+{params['points_strong']:g}, {params['percentile_moderate']:g}th -> +{params['points_moderate']:g}). "
+              "Broad expression is never penalised.", "",
               f"*{DISCLAIMER}*", ""]
     (out / "report.md").write_text("\n".join(lines), encoding="utf-8")
     files += [out / "result.json", out / "report.md"]
@@ -286,6 +383,16 @@ def main(argv: list[str] | None = None) -> int:
     with a.input.open(encoding="utf-8") as fh:
         cands = [dict(r) for r in csv.DictReader(fh)]
     atlas = WeighterAtlas(a.specificity_source)
+    try:
+        mapper_atlases = load_celltype_atlas(a.celltypes)
+    except ValueError as exc:
+        raise SystemExit(f"celltype-variant-weighter: {exc}") from exc
+    if mapper_atlases != {atlas.label}:
+        raise SystemExit(
+            "celltype-variant-weighter: atlas mismatch: the mapper used "
+            f"{sorted(mapper_atlases)}, but --specificity-source is {atlas.label!r}. "
+            "Use the same atlas the mapper used (see SKILL.md Gotcha 5)."
+        )
     retrieved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     res = weigh(cands, load_celltypes(a.celltypes), load_ic(a.hpo_terms), atlas, params, a.case_id,
                 atlas.sha256[:12], retrieved)

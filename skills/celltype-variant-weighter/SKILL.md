@@ -21,7 +21,7 @@ metadata:
       type: file
       format:
         - csv
-      description: Candidate variants (docs/data_contracts.md section 1); gene_symbol or gene_id required
+      description: Candidate variants (docs/data_contracts.md section 1); at least one of gene_symbol, gene_id required
       required: true
     - name: celltypes_per_phenotype
       type: file
@@ -140,8 +140,8 @@ You are **Cell-Type Variant Weighter**, a specialised ClawBio agent for cell-typ
 
 | Format | Extension | Required Fields | Example |
 |--------|-----------|-----------------|---------|
-| Candidates | `.csv` | `variant_id, gene_symbol` (and `gene_id` if available) | `examples/synthetic_candidates.csv` |
-| Cell types per phenotype | `.csv` | `hpo_id, cell_type, q_value, status` | output of `hpo-celltype-mapper` |
+| Candidates | `.csv` | `variant_id`; at least one of `gene_symbol`, `gene_id` | `examples/synthetic_candidates.csv` |
+| Cell types per phenotype | `.csv` | `hpo_id, cell_type, q_value, status, atlas` | output of `hpo-celltype-mapper` |
 | HPO terms | `.csv` | `hpo_id, status, ic` | output of `hpo-term-reader` |
 | Specificity source | `.tsv` | `Gene name`, `Cell type`, `nTPM` or `nCPM` | `examples/synthetic_single_cell_type.tsv` |
 
@@ -149,13 +149,13 @@ You are **Cell-Type Variant Weighter**, a specialised ClawBio agent for cell-typ
 
 When the user asks to add cell-type context to candidates:
 
-1. **Check atlas consistency** *(prescriptive)*: Confirm the specificity matrix is the one recorded in the mapper's `result.json`. Stop if they differ.
+1. **Check atlas consistency** *(prescriptive)*: Every mapper row's `atlas` must name the `--specificity-source` file. The CLI stops with an atlas-mismatch error if it does not.
 2. **Relevant cell types** *(prescriptive)*: For each observed term *t*, take `C_t` = cell types with `status = SIGNIFICANT`. Terms with none are dropped from the weighting.
 3. **No context** *(prescriptive)*: If every term is `NO_CELL_TYPE_FOUND`, all genes get `points_T = 0` and `status = NO_CELL_TYPE_CONTEXT`. Stop and report.
-4. **Score** *(prescriptive)*: `CT_g = Σ_t ω_t · mean_{c∈C_t} s_gc`, with `ω_t = IC_t / Σ IC` over the contributing terms.
+4. **Score** *(prescriptive)*: `CT_g = Σ_t ω_t · mean_{c∈C_t} s_gc`, with `ω_t = IC_t / Σ IC` over the contributing terms. Terms whose IC is missing, null, or ≤ 0 are dropped from the weighting; if no contributing term has a positive IC, equal weights are used and the fallback is recorded.
 5. **Null and percentile** *(prescriptive)*: Compute `CT` for every expressed gene and record the candidate's percentile.
 6. **Off-target** *(prescriptive)*: Let `c* = argmax_c s_gc`. If `c* ∉ ∪C_t` and `s_gc* ≥ --concentration` (default 0.5), the status is `CONCENTRATED_UNRELATED`.
-7. **Points** *(prescriptive)*: ≥ 95th percentile → +2; ≥ 80th → +1; `CONCENTRATED_UNRELATED` → −1; otherwise 0. `GENE_NOT_IN_ATLAS` → 0.
+7. **Points** *(prescriptive)*: `CONCENTRATED_UNRELATED` → −1 (off-target takes precedence); otherwise ≥ 95th percentile → +2; ≥ 80th → +1; else 0. `GENE_NOT_IN_ATLAS` → 0.
 8. **Report** *(flexible)*: Explain each gene's points in one sentence, naming the cell type and term.
 
 ## CLI Reference
@@ -185,9 +185,9 @@ Expected output: for 11 **synthetic** candidate genes (across 12 variants), 3 ge
 ## Algorithm / Methodology
 
 1. **Specificity** `s_gc`: EWCE definition (share of the gene's expression in cell type *c*), from the same atlas as the mapper.
-2. **Term weights** `ω_t`: Normalised gene-based IC, so specific terms count more than general ones.
+2. **Term weights** `ω_t`: Normalised gene-based IC, so specific terms count more than general ones. Missing, null and non-positive IC terms are dropped; if no term has a positive IC, equal weights are used and recorded as a fallback.
 3. **Relevance** `CT_g`: Weighted mean specificity in the relevant cell types.
-4. **Calibration to points**: Empirical percentile against all expressed genes. The thresholds are **experimental defaults** recorded in `weights.yaml`; they are not clinically calibrated.
+4. **Calibration to points**: Empirical percentile against all expressed genes. The thresholds are **experimental defaults** recorded in `DEFAULTS` in `celltype_variant_weighter.py` and listed below; they are not clinically calibrated.
 
 **Key thresholds / parameters**:
 - `percentile_strong: 95` → +2 (experimental default, configurable)
@@ -247,7 +247,7 @@ output_directory/
 - **You will want to penalise broadly expressed genes.** Do not. Many syndromic disease genes are expressed everywhere. Only *concentration in unrelated cell types* earns −1.
 - **You will want to use raw specificity values as the score.** Do not. A share of 0.1 means very different things in a 12-cell-type and a 200-cell-type atlas. Use the genome-wide percentile.
 - **You will want to give points when no cell type was found.** Do not. With no context the block is neutral (0) and the status says why.
-- **Gene symbols do not always match atlas identifiers.** Join on Ensembl `gene_id` where possible, and report unmatched genes as `GENE_NOT_IN_ATLAS` rather than dropping them.
+- **Gene symbols do not always match atlas identifiers.** The skill joins on Ensembl `gene_id` first (ignoring its version suffix), falls back to `gene_symbol`, and reports unmatched genes as `GENE_NOT_IN_ATLAS` rather than dropping them.
 - **Do not use a different atlas from the mapper.** The cell types and specificity must come from the same source, or the score is meaningless.
 
 ## Safety
@@ -255,7 +255,7 @@ output_directory/
 - **Local-first**: Pure local computation
 - **Disclaimer**: Every report includes the ClawBio medical disclaimer
 - **Audit trail**: Every point is an evidence row with term, cell type, q-value and atlas version
-- **No hallucinated science**: Thresholds live in `weights.yaml` and are labelled experimental
+- **No hallucinated science**: Thresholds live in `DEFAULTS` in the script and are labelled experimental
 
 ## Agent Boundary
 
