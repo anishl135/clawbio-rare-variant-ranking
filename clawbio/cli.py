@@ -1382,6 +1382,15 @@ SKILLS = {
         "allowed_extra_flags": {"--celltype-evidence", "--phenotype-evidence", "--moi-consistency", "--enable-block", "--weights", "--case-id"},
         "accepts_genotypes": False,
     },
+    "rvbench": {
+        "script": SKILLS_DIR / "ranker-benchmark" / "ranker_benchmark.py",
+        "no_input_required": True,
+        "extra_path_flags": {"--build-manifest", "--hpo-dir", "--specificity-source"},
+        "demo_args": ["--demo"],
+        "description": "Ranker benchmark (pre-registered Phenopacket pilot; baseline vs cell-type arms; failures reported)",
+        "allowed_extra_flags": {"--build-manifest", "--n-cases", "--min-terms", "--hpo-dir", "--specificity-source", "--decoys", "--n-boot", "--seed"},
+        "accepts_genotypes": False,
+    },
 }
 
 

@@ -2250,6 +2250,28 @@
       "tags": []
     },
     {
+      "name": "ranker-benchmark",
+      "slug": "ranker-benchmark",
+      "license": "MIT",
+      "description": "Evaluate whether cell-type context improves candidate-variant ranking on a pre-registered pilot of solved Phenopacket cases with spiked-in decoys: baseline vs cell-type arms, leave-causal-gene-out mapping, improved/worse/unchanged counts, top-k recall, block correlation and named failure cases.",
+      "version": "0.1.0",
+      "trigger_keywords": [
+        "benchmark the ranker",
+        "does cell type context help",
+        "evaluate variant ranking",
+        "ablation baseline vs cell type",
+        "phenopacket benchmark"
+      ],
+      "tags": [
+        "benchmark",
+        "evaluation",
+        "rare-disease",
+        "phenopackets",
+        "ablation",
+        "reproducibility"
+      ]
+    },
+    {
       "name": "rare-disease-rnaseq",
       "slug": "rare-disease-rnaseq",
       "license": "MIT",

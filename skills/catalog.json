@@ -1,7 +1,7 @@
 {
   "version": "1.0.0",
   "generated_by": "scripts/generate_catalog.py",
-  "skill_count": 115,
+  "skill_count": 116,
   "galaxy_tool_count": 8182,
   "skills": [
     {
@@ -4175,6 +4175,51 @@
       "license": "MIT",
       "model_license": "",
       "data_license": ""
+    },
+    {
+      "name": "ranker-benchmark",
+      "cli_alias": "rvbench",
+      "description": "Evaluate whether cell-type context improves candidate-variant ranking on a pre-registered pilot of solved Phenopacket cases with spiked-in decoys: baseline vs cell-type arms, leave-causal-gene-out mapping, improved/worse/unchanged counts, top-k recall, block correlation and named failure cases.",
+      "version": "0.1.0",
+      "status": "planned",
+      "maturity_tier": "cli-registered",
+      "maturity_evidence": {
+        "has_skill_md": true,
+        "has_script": true,
+        "has_tests": true,
+        "has_demo": true,
+        "cli_registered": true,
+        "benchmark_validated": false
+      },
+      "has_script": true,
+      "has_tests": true,
+      "has_demo": true,
+      "demo_command": "python clawbio.py run rvbench --demo",
+      "dependencies": [
+        "python>=3.12",
+        "numpy>=1.26",
+        "scipy>=1.11",
+        "matplotlib>=3.8"
+      ],
+      "tags": [
+        "benchmark",
+        "evaluation",
+        "rare-disease",
+        "phenopackets",
+        "ablation",
+        "reproducibility"
+      ],
+      "trigger_keywords": [
+        "benchmark the ranker",
+        "does cell type context help",
+        "evaluate variant ranking",
+        "ablation baseline vs cell type",
+        "phenopacket benchmark"
+      ],
+      "chaining_partners": [],
+      "license": "MIT",
+      "model_license": "",
+      "data_license": "MIT (bundled synthetic demo fixtures). External pilot inputs: GA4GH Phenopacket Store (CC BY 4.0), HPO annotations (HPO licence), HPA single-cell data (CC BY-SA 4.0), not bundled."
     },
     {
       "name": "rare-disease-rnaseq",
