@@ -4,9 +4,11 @@ from __future__ import annotations
 import csv
 import importlib.util
 import json
+import shutil
 import sys
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -114,6 +116,99 @@ def test_summarise_invariants_hypothesis(pairs):
     assert c["improved"] + c["worse"] + c["unchanged"] == n
 
 
+def test_p_population_excludes_masked_genes():
+    class Sim:
+        def gene_score(self, terms, gene, masked):
+            return (1.0 if gene == "G1" else 0.0, "D")
+
+    class Mann:
+        gene_diseases = {"G1": {"D"}, "G2": {"D"}}
+
+    stub = SimpleNamespace(sim=Sim(), mann=Mann())
+    assert b.Bench.p_population(stub, ["T"]) == [1.0, 0.0]
+    assert b.Bench.p_population(stub, ["T"], {"G1"}) == [0.0]
+
+
+def _hpo_dir(tmp_path: Path) -> Path:
+    hpo = tmp_path / "hpo"
+    hpo.mkdir()
+    for src, dst in (("synthetic_hp.obo", "hp.obo"), ("synthetic_phenotype.hpoa", "phenotype.hpoa"),
+                     ("synthetic_genes_to_phenotype.txt", "genes_to_phenotype.txt"),
+                     ("synthetic_genes_to_disease.txt", "genes_to_disease.txt")):
+        shutil.copy(b.EXAMPLES / src, hpo / dst)
+    return hpo
+
+
+@needs_siblings
+def test_checksums_cover_the_reproducibility_bundle(tmp_path):
+    assert b.main(["--demo", "--output", str(tmp_path)]) == 0
+    text = (tmp_path / "reproducibility" / "checksums.sha256").read_text()
+    assert "reproducibility/commands.sh" in text
+    assert "reproducibility/environment.yml" in text
+
+
+@needs_siblings
+def test_demo_repro_records_non_default_parameters(tmp_path):
+    assert b.main(["--demo", "--seed", "1", "--output", str(tmp_path)]) == 0
+    cmds = (tmp_path / "reproducibility" / "commands.sh").read_text().replace("\\\n", " ")
+    tokens = cmds.split()
+    for flag, value in (("--seed", "1"), ("--decoys", "9"), ("--n-boot", "1000")):
+        assert flag in tokens and tokens[tokens.index(flag) + 1] == value
+
+
+@needs_siblings
+def test_empty_evaluation_is_refused(tmp_path, capsys):
+    hpo = _hpo_dir(tmp_path)
+    manifest = tmp_path / "m.csv"
+    manifest.write_text(
+        "case_id,causal_gene,hpo_observed,hpo_excluded,source_file\n"
+        "C1,NOT_IN_ATLAS,HP:9000101,,x\n"
+    )
+    rc = b.main([
+        "--input", str(manifest), "--hpo-dir", str(hpo),
+        "--specificity-source", str(b.EXAMPLES / "synthetic_single_cell_type.tsv"),
+        "--decoys", "1", "--n-boot", "100", "--output", str(tmp_path / "out"),
+    ])
+    assert rc == 2
+    assert "no evaluable cases" in capsys.readouterr().err
+
+
+@needs_siblings
+def test_skipped_cases_are_named_in_report(tmp_path):
+    hpo = _hpo_dir(tmp_path)
+    manifest = tmp_path / "m.csv"
+    manifest.write_text(
+        "case_id,causal_gene,hpo_observed,hpo_excluded,source_file\n"
+        "C1,SYNGENE_A,HP:9000101,,x\n"
+        "C2,NOT_IN_ATLAS,HP:9000101,,x\n"
+    )
+    out = tmp_path / "out"
+    assert b.main([
+        "--input", str(manifest), "--hpo-dir", str(hpo),
+        "--specificity-source", str(b.EXAMPLES / "synthetic_single_cell_type.tsv"),
+        "--decoys", "1", "--n-boot", "100", "--output", str(out),
+    ]) == 0
+    report = (out / "report.md").read_text()
+    assert "Skipped" in report and "NOT_IN_ATLAS" in report
+
+
+@needs_siblings
+def test_demo_meta_records_pipeline_versions_and_bootstrap(tmp_path):
+    assert b.main(["--demo", "--output", str(tmp_path)]) == 0
+    res = json.loads((tmp_path / "result.json").read_text())
+    assert res["case_bootstrap"] == 2000
+    assert res["pipeline_skill_versions"]["rare-variant-ranker"] == "0.1.0"
+    assert len(res["weights_sha256"]) == 64
+
+
+@needs_siblings
+def test_per_case_reasons_for_all_comparisons(tmp_path):
+    assert b.main(["--demo", "--output", str(tmp_path)]) == 0
+    with (tmp_path / "tables" / "per_case_ranks.csv").open() as fh:
+        fields = set(next(csv.reader(fh)))
+    assert {"reason_B_vs_A", "reason_D_vs_C", "reason_D_novel_vs_C_novel"} <= fields
+
+
 @needs_siblings
 @pytest.mark.demo_snapshot
 def test_demo_output_matches_snapshot(tmp_path):
@@ -144,6 +239,8 @@ def test_demo_output_matches_snapshot(tmp_path):
 - SYN_CASE_05 (SYNGENE_H): rank 1.0 -> 1.0; UNCHANGED
 - SYN_CASE_06 (SYNGENE_I): rank 9.0 -> 9.0; NO_CELL_TYPE_FOUND
 
+Per-case reasons for D vs C and D_novel vs C_novel are in `tables/per_case_ranks.csv`.
+
 ## Block correlation (Spearman, all candidates)
 
 R~C: 0.096, R~G: 0.016, R~I: -0.09, R~P: -0.07, R~T: -0.033, C~G: 0.135, C~I: -0.162, C~P: 0.14, C~T: 0.081, G~I: -0.261, G~P: -0.19, G~T: 0.085, I~P: -0.078, I~T: -0.088, P~T: 0.35
@@ -166,8 +263,16 @@ R~C: 0.096, R~G: 0.016, R~I: -0.09, R~P: -0.07, R~T: -0.033, C~G: 0.135, C~I: -0
   "n_decoys": 9,
   "seed": 42,
   "n_boot": 1000,
+  "case_bootstrap": 2000,
   "hpo_version": "synthetic-demo-2026-12-05",
   "atlas": "synthetic_single_cell_type.tsv",
+  "pipeline_skill_versions": {
+    "hpo-celltype-mapper": "0.1.0",
+    "hpo-gene-phenotype-matcher": "0.1.0",
+    "celltype-variant-weighter": "0.1.0",
+    "rare-variant-ranker": "0.1.0"
+  },
+  "weights_sha256": "872f5419dc28757e9d6173727a307ba4864627c05d5329eaa54d0a72dc427d40",
   "tie_policy": "mid_rank_over_exact_score_ties (shuffled candidate IDs)",
   "reference_provenance": {
     "manifest": {
@@ -322,7 +427,9 @@ R~C: 0.096, R~G: 0.016, R~I: -0.09, R~P: -0.07, R~T: -0.033, C~G: 0.135, C~I: -0
       "tie_group_C_novel": 2,
       "rank_D_novel": 1.5,
       "tie_group_D_novel": 2,
-      "reason_B_vs_A": "NO_CELL_TYPE_FOUND"
+      "reason_B_vs_A": "NO_CELL_TYPE_FOUND",
+      "reason_D_vs_C": "NO_CELL_TYPE_FOUND",
+      "reason_D_novel_vs_C_novel": "NO_CELL_TYPE_FOUND"
     },
     {
       "case_id": "SYN_CASE_02",
@@ -345,7 +452,9 @@ R~C: 0.096, R~G: 0.016, R~I: -0.09, R~P: -0.07, R~T: -0.033, C~G: 0.135, C~I: -0
       "tie_group_C_novel": 2,
       "rank_D_novel": 2.0,
       "tie_group_D_novel": 1,
-      "reason_B_vs_A": "improved"
+      "reason_B_vs_A": "improved",
+      "reason_D_vs_C": "improved",
+      "reason_D_novel_vs_C_novel": "improved"
     },
     {
       "case_id": "SYN_CASE_03",
@@ -368,7 +477,9 @@ R~C: 0.096, R~G: 0.016, R~I: -0.09, R~P: -0.07, R~T: -0.033, C~G: 0.135, C~I: -0
       "tie_group_C_novel": 4,
       "rank_D_novel": 1.0,
       "tie_group_D_novel": 1,
-      "reason_B_vs_A": "improved"
+      "reason_B_vs_A": "improved",
+      "reason_D_vs_C": "UNCHANGED",
+      "reason_D_novel_vs_C_novel": "improved"
     },
     {
       "case_id": "SYN_CASE_04",
@@ -391,7 +502,9 @@ R~C: 0.096, R~G: 0.016, R~I: -0.09, R~P: -0.07, R~T: -0.033, C~G: 0.135, C~I: -0
       "tie_group_C_novel": 2,
       "rank_D_novel": 6.5,
       "tie_group_D_novel": 2,
-      "reason_B_vs_A": "improved"
+      "reason_B_vs_A": "improved",
+      "reason_D_vs_C": "improved",
+      "reason_D_novel_vs_C_novel": "improved"
     },
     {
       "case_id": "SYN_CASE_05",
@@ -414,7 +527,9 @@ R~C: 0.096, R~G: 0.016, R~I: -0.09, R~P: -0.07, R~T: -0.033, C~G: 0.135, C~I: -0
       "tie_group_C_novel": 1,
       "rank_D_novel": 1.0,
       "tie_group_D_novel": 1,
-      "reason_B_vs_A": "UNCHANGED"
+      "reason_B_vs_A": "UNCHANGED",
+      "reason_D_vs_C": "UNCHANGED",
+      "reason_D_novel_vs_C_novel": "UNCHANGED"
     },
     {
       "case_id": "SYN_CASE_06",
@@ -437,7 +552,9 @@ R~C: 0.096, R~G: 0.016, R~I: -0.09, R~P: -0.07, R~T: -0.033, C~G: 0.135, C~I: -0
       "tie_group_C_novel": 1,
       "rank_D_novel": 9.0,
       "tie_group_D_novel": 1,
-      "reason_B_vs_A": "NO_CELL_TYPE_FOUND"
+      "reason_B_vs_A": "NO_CELL_TYPE_FOUND",
+      "reason_D_vs_C": "NO_CELL_TYPE_FOUND",
+      "reason_D_novel_vs_C_novel": "NO_CELL_TYPE_FOUND"
     }
   ],
   "disclaimer": "ClawBio is a research and educational tool. It is not a medical device and does not provide clinical diagnoses. Consult a healthcare professional before making any medical decisions."
@@ -460,13 +577,13 @@ I~P,-0.078
 I~T,-0.088
 P~T,0.35
 """, 'tables/per_case_ranks.csv': """\
-case_id,causal_gene,n_terms,n_terms_with_celltypes,causal_T_status,causal_T_points,causal_T_percentile,rank_A,rank_B,rank_C,rank_D,rank_C_novel,rank_D_novel,tie_group_A,tie_group_B,tie_group_C,tie_group_D,tie_group_C_novel,tie_group_D_novel,reason_B_vs_A
-SYN_CASE_01,SYNGENE_A,3,0,NO_CELL_TYPE_CONTEXT,0.0,,1.5,1.5,1.0,1.0,1.5,1.5,2,2,1,1,2,2,NO_CELL_TYPE_FOUND
-SYN_CASE_02,SYNGENE_B,2,1,OK,2.0,98.08,8.5,2.0,5.0,2.0,8.5,2.0,2,1,1,1,2,1,improved
-SYN_CASE_03,SYNGENE_C,2,1,OK,2.0,99.62,4.5,1.0,1.0,1.0,4.5,1.0,4,1,1,1,4,1,improved
-SYN_CASE_04,SYNGENE_G,2,1,OK,2.0,99.62,9.5,6.5,8.0,2.0,9.5,6.5,2,2,1,1,2,2,improved
-SYN_CASE_05,SYNGENE_H,1,1,OK,2.0,99.62,1.0,1.0,1.0,1.0,1.0,1.0,1,1,1,1,1,1,UNCHANGED
-SYN_CASE_06,SYNGENE_I,2,0,NO_CELL_TYPE_CONTEXT,0.0,,9.0,9.0,5.0,5.0,9.0,9.0,1,1,1,1,1,1,NO_CELL_TYPE_FOUND
+case_id,causal_gene,n_terms,n_terms_with_celltypes,causal_T_status,causal_T_points,causal_T_percentile,rank_A,rank_B,rank_C,rank_D,rank_C_novel,rank_D_novel,tie_group_A,tie_group_B,tie_group_C,tie_group_D,tie_group_C_novel,tie_group_D_novel,reason_B_vs_A,reason_D_vs_C,reason_D_novel_vs_C_novel
+SYN_CASE_01,SYNGENE_A,3,0,NO_CELL_TYPE_CONTEXT,0.0,,1.5,1.5,1.0,1.0,1.5,1.5,2,2,1,1,2,2,NO_CELL_TYPE_FOUND,NO_CELL_TYPE_FOUND,NO_CELL_TYPE_FOUND
+SYN_CASE_02,SYNGENE_B,2,1,OK,2.0,98.08,8.5,2.0,5.0,2.0,8.5,2.0,2,1,1,1,2,1,improved,improved,improved
+SYN_CASE_03,SYNGENE_C,2,1,OK,2.0,99.62,4.5,1.0,1.0,1.0,4.5,1.0,4,1,1,1,4,1,improved,UNCHANGED,improved
+SYN_CASE_04,SYNGENE_G,2,1,OK,2.0,99.62,9.5,6.5,8.0,2.0,9.5,6.5,2,2,1,1,2,2,improved,improved,improved
+SYN_CASE_05,SYNGENE_H,1,1,OK,2.0,99.62,1.0,1.0,1.0,1.0,1.0,1.0,1,1,1,1,1,1,UNCHANGED,UNCHANGED,UNCHANGED
+SYN_CASE_06,SYNGENE_I,2,0,NO_CELL_TYPE_CONTEXT,0.0,,9.0,9.0,5.0,5.0,9.0,9.0,1,1,1,1,1,1,NO_CELL_TYPE_FOUND,NO_CELL_TYPE_FOUND,NO_CELL_TYPE_FOUND
 """, 'tables/summary_metrics.csv': """\
 arm,n,top1,top5,top10,mrr,median_rank
 A,6,1,3,6,0.3705,6.5
