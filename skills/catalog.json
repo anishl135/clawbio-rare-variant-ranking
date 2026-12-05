@@ -1,7 +1,7 @@
 {
   "version": "1.0.0",
   "generated_by": "scripts/generate_catalog.py",
-  "skill_count": 111,
+  "skill_count": 112,
   "galaxy_tool_count": 8182,
   "skills": [
     {
@@ -2599,6 +2599,48 @@
       "license": "MIT",
       "model_license": "",
       "data_license": ""
+    },
+    {
+      "name": "hpo-term-reader",
+      "cli_alias": "hpo-read",
+      "description": "Validate and normalise a proband's HPO term list: resolve obsolete IDs, attach labels, separate phenotypic abnormalities from onset/inheritance/modifier terms, flag redundant ancestor terms, and compute gene-based Information Content.",
+      "version": "0.1.0",
+      "status": "planned",
+      "maturity_tier": "cli-registered",
+      "maturity_evidence": {
+        "has_skill_md": true,
+        "has_script": true,
+        "has_tests": true,
+        "has_demo": true,
+        "cli_registered": true,
+        "benchmark_validated": false
+      },
+      "has_script": true,
+      "has_tests": true,
+      "has_demo": true,
+      "demo_command": "python clawbio.py run hpo-read --demo",
+      "dependencies": [
+        "python>=3.12"
+      ],
+      "tags": [
+        "hpo",
+        "phenotype",
+        "ontology",
+        "rare-disease",
+        "information-content"
+      ],
+      "trigger_keywords": [
+        "hpo terms",
+        "validate hpo",
+        "normalise phenotypes",
+        "human phenotype ontology",
+        "information content hpo",
+        "proband phenotypes"
+      ],
+      "chaining_partners": [],
+      "license": "MIT",
+      "model_license": "",
+      "data_license": "MIT (bundled synthetic demo fixtures). External optional input: HPO ontology and annotations under HPO licence (https://hpo.jax.org/license), not bundled."
     },
     {
       "name": "igv-validator",

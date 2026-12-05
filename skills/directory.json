@@ -1404,6 +1404,28 @@
       ]
     },
     {
+      "name": "hpo-term-reader",
+      "slug": "hpo-term-reader",
+      "license": "MIT",
+      "description": "Validate and normalise a proband's HPO term list: resolve obsolete IDs, attach labels, separate phenotypic abnormalities from onset/inheritance/modifier terms, flag redundant ancestor terms, and compute gene-based Information Content.",
+      "version": "0.1.0",
+      "trigger_keywords": [
+        "hpo terms",
+        "validate hpo",
+        "normalise phenotypes",
+        "human phenotype ontology",
+        "information content hpo",
+        "proband phenotypes"
+      ],
+      "tags": [
+        "hpo",
+        "phenotype",
+        "ontology",
+        "rare-disease",
+        "information-content"
+      ]
+    },
+    {
       "name": "igv-validator",
       "slug": "igv-validator",
       "license": "MIT",

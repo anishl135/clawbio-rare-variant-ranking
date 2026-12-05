@@ -1350,6 +1350,14 @@ SKILLS = {
         "extra_path_flags": {"--reference", "--columns"},
         "accepts_genotypes": False,
     },
+    "hpo-read": {
+        "script": SKILLS_DIR / "hpo-term-reader" / "hpo_term_reader.py",
+        "extra_path_flags": {"--hpo-obo", "--gene-annotations"},
+        "demo_args": ["--demo"],
+        "description": "HPO term reader (validate, normalise, categorise, IC-weight proband HPO terms)",
+        "allowed_extra_flags": {"--hpo-obo", "--gene-annotations"},
+        "accepts_genotypes": False,
+    },
 }
 
 
