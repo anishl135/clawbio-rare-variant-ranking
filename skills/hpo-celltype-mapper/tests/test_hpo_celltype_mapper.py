@@ -130,6 +130,105 @@ def test_bh_properties_hypothesis(pvals):
                 assert qvals[i] <= qvals[j] + 1e-12
 
 
+# ── High/medium regressions: mode mixing, term order, inputs, provenance ──
+
+
+def test_term_table_category_is_used(tmp_path):
+    names, parents, replaced, _ = m.parse_obo_mapper(EX / "synthetic_hp.obo")
+    anc = m.Anc(parents)
+    table = tmp_path / "terms.csv"
+    table.write_text(
+        "hpo_id,status,category\n"
+        "HP:9000101,observed,phenotypic_abnormality\n"
+        "HP:0000006,observed,inheritance\n"
+        "HP:9000102,observed,onset\n"
+    )
+    assert m.load_proband_terms(table, names, replaced, anc) == ["HP:9000101"]
+
+
+def test_term_table_obo_version_mismatch_is_refused(tmp_path, capsys):
+    table = tmp_path / "terms.csv"
+    table.write_text(
+        "hpo_id,status,category,source_version\n"
+        "HP:9000101,observed,phenotypic_abnormality,other-release\n"
+    )
+    with pytest.raises(SystemExit):
+        m.main([
+            "--input", str(table), "--hpo-obo", str(EX / "synthetic_hp.obo"),
+            "--specificity-source", str(EX / "synthetic_single_cell_type.tsv"),
+            "--gene-annotations", str(EX / "synthetic_genes_to_phenotype.txt"),
+            "--output", str(tmp_path / "out"),
+        ])
+    assert "HPO release" in capsys.readouterr().err
+
+
+def test_both_modes_are_refused(tmp_path, capsys):
+    table = tmp_path / "assoc.tsv"
+    table.write_text("hpo_id\tcell_type\tp_value\tq_value\tatlas\nHP:9000101\tinhibitory neuron\t1e-6\t1e-4\tsynthetic\n")
+    with pytest.raises(SystemExit):
+        m.main(["--demo", "--association-table", str(table), "--output", str(tmp_path / "out")])
+    assert "not both" in capsys.readouterr().err
+
+
+def test_reversed_terms_give_same_p_values(ctx):
+    names, terms, atlas, sets = ctx
+    a, _, _ = m.run_mode_b(terms, names, sets, atlas, set(), 0.05, 3, 2000, 200, 5, {})
+    b, _, _ = m.run_mode_b(list(reversed(terms)), names, sets, atlas, set(), 0.05, 3, 2000, 200, 5, {})
+    key = lambda r: (r["hpo_id"], r["cell_type"])
+    assert {key(r): (r["p_value"], r["q_value"]) for r in a} == {key(r): (r["p_value"], r["q_value"]) for r in b}
+
+
+def test_wrong_gene_annotation_header_fails_cleanly(tmp_path, capsys):
+    bad = tmp_path / "bad.txt"
+    bad.write_text("wrong\tother\nx\ty\n")
+    rc = m.main([
+        "--input", str(EX / "synthetic_proband_hpo.txt"), "--hpo-obo", str(EX / "synthetic_hp.obo"),
+        "--specificity-source", str(EX / "synthetic_single_cell_type.tsv"),
+        "--gene-annotations", str(bad), "--output", str(tmp_path / "out"),
+    ])
+    assert rc == 2
+    assert "hpo_id" in capsys.readouterr().err
+
+
+def test_mode_a_missing_q_is_refused(tmp_path):
+    table = tmp_path / "assoc.tsv"
+    table.write_text("hpo_id\tcell_type\tp_value\tq_value\tatlas\nHP:9000101\tinhibitory neuron\t1e-6\t\tsynthetic\n")
+    with pytest.raises(ValueError, match="q_value"):
+        m.run_mode_a(["HP:9000101"], {"HP:9000101": "x"}, table, 0.05, {})
+
+
+def test_checksums_cover_the_reproducibility_bundle(tmp_path):
+    assert m.main(["--demo", "--output", str(tmp_path)]) == 0
+    text = (tmp_path / "reproducibility" / "checksums.sha256").read_text()
+    assert "reproducibility/commands.sh" in text
+    assert "reproducibility/environment.yml" in text
+
+
+def test_demo_repro_records_all_run_parameters(tmp_path):
+    assert m.main(["--demo", "--seed", "1", "--fdr", "0.1", "--output", str(tmp_path)]) == 0
+    cmds = (tmp_path / "reproducibility" / "commands.sh").read_text().replace("\\\n", " ")
+    tokens = cmds.split()
+    for flag, value in (("--seed", "1"), ("--fdr", "0.1"), ("--min-expr", "1.0"), ("--boot-max-genes", "200")):
+        assert flag in tokens
+        assert tokens[tokens.index(flag) + 1] == value
+
+
+def test_demo_result_records_min_expr_and_versions(tmp_path):
+    assert m.main(["--demo", "--output", str(tmp_path)]) == 0
+    res = json.loads((tmp_path / "result.json").read_text())
+    assert res["min_expr"] == 1.0
+    assert res["atlas_version"] == "synthetic"
+    assert res["gene_annotations_version"].startswith("sha256:")
+
+
+def test_cl_map_maps_cell_types(ctx):
+    names, terms, atlas, sets = ctx
+    tests, _, _ = m.run_mode_b(terms, names, sets, atlas, set(), 0.05, 3, 2000, 200, 5,
+                               {"inhibitory neuron": "CL:0000498"})
+    row = next(r for r in tests if r["hpo_id"] == "HP:9000101" and r["cell_type"] == "inhibitory neuron")
+    assert row["cl_id"] == "CL:0000498"
+
+
 @pytest.mark.demo_snapshot
 def test_demo_output_matches_snapshot(tmp_path):
     assert demo_runner.demo_outputs("hpo-celltype-mapper", tmp_path, float_digits=6) == snapshot({'report.md': """\
@@ -171,6 +270,7 @@ def test_demo_output_matches_snapshot(tmp_path):
     "HP:9000103"
   ],
   "excluded_genes": [],
+  "atlas_version": "synthetic",
   "reference_provenance": {
     "input": {
       "file": "synthetic_proband_hpo.txt",
@@ -191,6 +291,8 @@ def test_demo_output_matches_snapshot(tmp_path):
     },
     "cl_map": null
   },
+  "gene_annotations_sha256": "ff62d55842c6e69b395fba832ba4070aa986b39e9903f993d4cd0174fe7750e9",
+  "gene_annotations_version": "sha256:ff62d55842c6",
   "mode": "B_bootstrap",
   "atlas": "synthetic_single_cell_type.tsv",
   "atlas_sha256": "537351fb49407d93d4628d48a1fd621dc097e9efecbfb05ba5c146fcfba34c50",
@@ -213,6 +315,7 @@ def test_demo_output_matches_snapshot(tmp_path):
   "seed": 42,
   "n_boot": 10000,
   "min_genes": 3,
+  "min_expr": 1.0,
   "boot_max_genes": 200,
   "terms": {
     "HP:9000101": {

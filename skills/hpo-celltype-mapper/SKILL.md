@@ -50,6 +50,18 @@ metadata:
         - tsv
       description: "Mode B: HPO genes_to_phenotype.txt (pinned release)"
       required: false
+    - name: cl_map
+      type: file
+      format:
+        - tsv
+      description: Optional cell_type<TAB>cl_id mapping; unmapped names are flagged UNMAPPED
+      required: false
+    - name: atlas_version
+      type: string
+      format:
+        - txt
+      description: Human Protein Atlas release (e.g. v24); recorded in result.json
+      required: false
   outputs:
     - name: celltypes_per_phenotype
       type: file
@@ -83,12 +95,16 @@ metadata:
       - scipy>=1.11
       - matplotlib>=3.8
   demo_data:
+    - path: examples/synthetic_proband_hpo.txt
+      description: SYNTHETIC proband HPO list for the demo
+    - path: examples/synthetic_hp.obo
+      description: SYNTHETIC HPO ontology fixture (real structural IDs, synthetic terms)
     - path: examples/synthetic_single_cell_type.tsv
       description: SYNTHETIC 130-gene x 12-cell-type expression table
     - path: examples/synthetic_genes_to_phenotype.txt
       description: SYNTHETIC gene annotations for demo HPO terms
   endpoints:
-    cli: python skills/hpo-celltype-mapper/hpo_celltype_mapper.py --input {hpo_terms} --hpo-obo {hpo_obo} --output {output_dir}
+    cli: python skills/hpo-celltype-mapper/hpo_celltype_mapper.py --input {hpo_terms} --hpo-obo {hpo_obo} --specificity-source {specificity_source} --gene-annotations {gene_annotations} --output {output_dir}
   openclaw:
     requires:
       bins:
@@ -102,6 +118,10 @@ metadata:
     install:
       - kind: pip
         package: scipy
+      - kind: pip
+        package: numpy
+      - kind: pip
+        package: matplotlib
     trigger_keywords:
       - phenotype to cell type
       - hpo cell types
@@ -157,22 +177,24 @@ You are **HPO Cell-Type Mapper**, a specialised ClawBio agent for phenotype-to-c
 | Association table (A) | `.tsv` | `hpo_id, cell_type, p_value, q_value, atlas` | provided by the hackathon / publication |
 | Specificity source (B) | `.tsv` | `Gene name`, `Cell type`, `nTPM` or `nCPM` | `examples/synthetic_single_cell_type.tsv` |
 | Gene annotations (B) | `.txt`/`.tsv` | `hpo_id, gene_symbol` | `examples/synthetic_genes_to_phenotype.txt` |
+| Cell-type mapping | `.tsv` | `cell_type<TAB>cl_id` | `--cl-map cl.tsv` |
+| Atlas version | string | Human Protein Atlas release, e.g. `v24` | `--atlas-version v24` |
 
 ## Workflow
 
 When the user asks for the cell types behind a proband's phenotypes:
 
-1. **Select terms** *(prescriptive)*: Use only `status = observed` and `category = phenotypic_abnormality`.
-2. **Choose mode** *(prescriptive)*: Mode A if an association table is supplied, otherwise Mode B. **Never mix modes in one run.**
-3. **Mode A** *(prescriptive)*: Filter the table to the proband's terms. Terms absent from it get `TERM_NOT_IN_TABLE`. Apply `q ≤ --fdr` (default 0.05).
+1. **Select terms** *(prescriptive)*: Use only `status = observed` and `category = phenotypic_abnormality`. If the term table records `source_version`, it must match the `--hpo-obo` release; the CLI refuses a mismatch.
+2. **Choose mode** *(prescriptive)*: Mode A if an association table is supplied, otherwise Mode B. Supplying Mode A and Mode B inputs together is an error; **never mix modes in one run**.
+3. **Mode A** *(prescriptive)*: Filter the table to the proband's terms. Terms absent from it get `TERM_NOT_IN_TABLE`. `p_value` and `q_value` must be present and in [0, 1]; apply `q ≤ --fdr` (default 0.05).
 4. **Mode B** *(prescriptive)*:
    1. Build gene set `G_t` by propagating annotations up `is_a`, then remove `--exclude-genes`.
    2. If `|G_t| < --min-genes` (default 5), emit `TERM_TOO_SMALL`.
    3. For each cell type *c*, compute `obs = mean_{g∈G_t} s_gc`.
-   4. Draw `--n-boot` (default 10,000) random gene sets of size `|G_t|`, matched on expression-level decile, using `--seed`.
+   4. Draw `--n-boot` (default 10,000) random gene sets of size `|G_t|`, matched on expression-level decile, using `--seed`. For sets larger than `--boot-max-genes` (default 200), use the finite-population-corrected normal approximation instead.
    5. Compute `p = (1 + #{null ≥ obs}) / (n_boot + 1)` and `fold_enrichment = obs / mean(null)`.
    6. Apply Benjamini–Hochberg across **all term × cell-type tests in this proband**.
-5. **Status** *(prescriptive)*: A term with no cell type at `q ≤ fdr` gets one row, `status = NO_CELL_TYPE_FOUND`.
+5. **Status** *(prescriptive)*: A term with no cell type at `q ≤ fdr` (and, in Mode B, `fold_enrichment > 1`) gets one row, `status = NO_CELL_TYPE_FOUND`.
 6. **Report** *(flexible)*: Plain-language summary per term, citing p, q and the method used.
 
 ## CLI Reference
@@ -185,7 +207,8 @@ python skills/hpo-celltype-mapper/hpo_celltype_mapper.py \
 # Mode B: bootstrap on an atlas
 python skills/hpo-celltype-mapper/hpo_celltype_mapper.py \
   --input hpo_terms.csv --hpo-obo hp.obo --specificity-source rna_single_cell_type.tsv \
-  --gene-annotations genes_to_phenotype.txt --n-boot 10000 --seed 42 --output <dir>
+  --gene-annotations genes_to_phenotype.txt --atlas-version HPA_v24 \
+  --n-boot 10000 --boot-max-genes 200 --seed 42 --output <dir>
 
 # Evaluation: leave the causal gene out
 python skills/hpo-celltype-mapper/hpo_celltype_mapper.py ... --exclude-genes SCN1A
@@ -209,13 +232,16 @@ Expected output: for 3 observed **synthetic** phenotype terms on a synthetic 12-
 
 1. **Specificity** (EWCE definition): `s_gc = e_gc / Σ_c' e_gc'`, the proportion of gene *g*'s total expression found in cell type *c*. Genes with total expression below `--min-expr` are excluded from the background.
 2. **Statistic**: Mean specificity of the term gene set in each cell type.
-3. **Null**: Bootstrap gene sets of equal size, matched on overall expression-level decile, from the expressed background.
+3. **Null**: Bootstrap gene sets of equal size, matched on overall expression-level decile, from the expressed background. For sets larger than `--boot-max-genes`, a finite-population-corrected normal approximation replaces the bootstrap (the method column records which was used).
 4. **Multiple testing**: Benjamini–Hochberg FDR over all term × cell-type tests in the run.
 
 **Key thresholds / parameters**:
 - `--fdr 0.05`: significance threshold (source: convention used for per-term associations on the slides; configurable)
-- `--n-boot 10000`: smallest attainable p ≈ 1e-4 (source: EWCE bootstrap approach, Skene & Grant 2016)
+- `--n-boot 10000`: smallest attainable bootstrap p ≈ 1e-4 (source: EWCE bootstrap approach, Skene & Grant 2016)
 - `--min-genes 5`: experimental default, configurable; small sets give unstable estimates
+- `--min-expr 1.0`: background expression floor
+- `--boot-max-genes 200`: switch from bootstrap to the normal approximation
+- `--atlas-version`: Human Protein Atlas release recorded in `result.json`
 
 ## Example Queries
 
@@ -226,20 +252,27 @@ Expected output: for 3 observed **synthetic** phenotype terms on a synthetic 12-
 ## Example Output
 
 ```markdown
-# HPO Cell-Type Mapper Report (SYNTHETIC DEMO, illustrative values)
+# HPO Cell-Type Mapper Report
 
-**Mode**: B (bootstrap), n_boot = 10,000, seed = 42, atlas = synthetic_12ct
+**Mode**: B_bootstrap (SYNTHETIC DEMO)
+**Atlas / table**: synthetic_single_cell_type.tsv
+**FDR threshold**: 0.05
+**Tests**: 24 term x cell-type tests (BH across all)
 
-| hpo_id | cell_type | cl_id | fold_enrichment | p_value | q_value | status |
-|---|---|---|---|---|---|---|
-| HP:0001250 | inhibitory interneuron | CL:0000498 | 2.4 | 1.0e-4 | 0.002 | SIGNIFICANT |
-| HP:0001250 | glutamatergic neuron | CL:0000679 | 1.9 | 3.0e-4 | 0.004 | SIGNIFICANT |
-| HP:0001263 | — | — | — | — | — | NO_CELL_TYPE_FOUND |
-| HP:0000252 | — | — | — | — | — | TERM_TOO_SMALL |
+## HP:9000101 SYNTHETIC seizure
 
-## Summary
-Seizure (HP:0001250) is associated with two neuronal cell types. No cell type reached FDR ≤ 0.05 for
-global developmental delay; this is reported as a valid negative result.
+| cell type | cl_id | fold | p | q |
+|---|---|---|---|---|
+| excitatory neuron | UNMAPPED | 2.0772 | 0.0002 | 0.0024 |
+| inhibitory neuron | UNMAPPED | 2.9912 | 9.999e-05 | 0.0024 |
+
+## HP:9000102 SYNTHETIC focal seizure
+
+**TERM_TOO_SMALL**
+
+## HP:9000103 SYNTHETIC developmental delay
+
+**NO_CELL_TYPE_FOUND**: no cell type reached FDR <= 0.05. This is reported as a valid negative result.
 
 *ClawBio is a research and educational tool. It is not a medical device and does not provide clinical diagnoses. Consult a healthcare professional before making any medical decisions.*
 ```
@@ -275,13 +308,15 @@ output_directory/
 - **In evaluation you will want to skip `--exclude-genes`.** Do not. The causal gene is often annotated to the term, so it would help define its own cell types and inflate the benefit.
 - **Atlas cell-type names are not ontology IDs.** Map them through the versioned mapping file. Never guess a `CL:` ID; mark it `UNMAPPED`.
 - **Do not compare fold enrichments across atlases.** Specificity depends on how many cell types an atlas has. Only compare within one atlas.
-- **Do not mix Mode A and Mode B rows** in one output. Their p-values come from different procedures.
+- **Do not mix Mode A and Mode B rows** in one output. Their p-values come from different procedures; the CLI refuses both mode inputs in one run.
+- **The term table and ontology must be the same release.** The CLI refuses a `source_version` that differs from `--hpo-obo`; do not relabel the table to bypass it.
+- **Do not treat the normal approximation as identical to the bootstrap.** Above `--boot-max-genes`, the null variance uses a finite-population correction; the `method` column says which path ran.
 
 ## Safety
 
 - **Local-first**: Runs on local tables; no patient data uploaded
 - **Disclaimer**: Every report includes the ClawBio medical disclaimer
-- **Audit trail**: Mode, seed, n_boot, atlas and HPO versions in `result.json` and the reproducibility bundle
+- **Audit trail**: Mode, seed, n_boot, min_expr, atlas version, OBO version and input SHA-256 values in `result.json`; the reproducibility checksums cover every output file
 - **No hallucinated science**: Associations only from the supplied table or the computed bootstrap
 
 ## Agent Boundary
@@ -308,7 +343,7 @@ The agent (LLM) dispatches and explains. The skill (Python) executes. The agent 
 
 ## Citations
 
-- Schilder, Murphy, Dash et al. (2026) *Genome Medicine*: phenotype-to-cell-type associations (as cited on the ClawBio Doha 2026 slides; resolve the DOI before release)
+- Schilder B.M., Murphy K.B., Dash H., et al. (2026) *Genome Medicine* 18: [Cell type-specific contextualisation of the human phenome](https://doi.org/10.1186/s13073-026-01692-0). doi:10.1186/s13073-026-01692-0
 - Skene N.G. & Grant S.G.N. (2016) *Identification of vulnerable cell types in major brain disorders using single cell transcriptomes and expression weighted cell type enrichment*. *Frontiers in Neuroscience*. EWCE method and specificity definition
 - Karlsson M. et al. (2021) *A single-cell type transcriptomics map of human tissues*. *Science Advances*. Human Protein Atlas single-cell-type data (Mode B atlas option)
 - Benjamini Y. & Hochberg Y. (1995) *Controlling the false discovery rate*. *JRSS-B*. FDR
