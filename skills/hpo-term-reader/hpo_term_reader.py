@@ -149,10 +149,18 @@ def load_gene_annotations(path: Path) -> dict[str, set[str]]:
     ann: dict[str, set[str]] = {}
     with path.open(encoding="utf-8") as fh:
         reader = csv.DictReader((r for r in fh if not r.startswith("#")), delimiter="\t")
+        fields = set(reader.fieldnames or [])
+        missing = {"hpo_id", "gene_symbol"} - fields
+        if missing:
+            raise ValueError(
+                f"{path.name} is not a genes_to_phenotype table (missing {', '.join(sorted(missing))})"
+            )
         for row in reader:
             hid, sym = row.get("hpo_id", "").strip(), row.get("gene_symbol", "").strip()
             if hid and sym:
                 ann.setdefault(hid, set()).add(sym)
+    if not ann:
+        raise ValueError(f"{path.name} has no gene-to-HPO annotations")
     return ann
 
 
@@ -170,6 +178,10 @@ def gene_ic(onto: Ontology, ann: dict[str, set[str]]) -> tuple[dict[str, float |
         for a in onto.ancestors(rid):
             genes_per_term.setdefault(a, set()).update(genes)
     n_total = len(genes_per_term.get(ROOT_PHENOTYPE, set()))
+    if n_total == 0:
+        raise ValueError(
+            "no genes annotated under HP:0000118 (Phenotypic abnormality); check the ontology and gene annotations"
+        )
     counts = {t: len(g) for t, g in genes_per_term.items()}
     ic: dict[str, float | None] = {}
     for t in onto.terms:
@@ -221,38 +233,77 @@ def parse_input(path: Path) -> list[tuple[str, str]]:
 
 # --------------------------------------------------------------------- core
 def read_terms(raw: list[tuple[str, str]], onto: Ontology, ic: dict, counts: dict) -> tuple[list[dict], list[dict]]:
-    """Normalise input terms. Returns (accepted_rows, rejected_rows). Order-independent output."""
-    accepted: dict[tuple[str, str], dict] = {}
+    """Normalise input terms. Returns (accepted_rows, rejected_rows).
+
+    Inputs resolving to the same (current term, status) are grouped with a
+    deterministic primary input: current ID first, then alt ID, then obsolete
+    ID. IC is reported only for phenotypic abnormality terms; onset,
+    inheritance and modifier terms are metadata and get `ic = null`.
+    """
+    groups: dict[tuple[str, str], list[dict]] = {}
     rejected: list[dict] = []
     for tid, status in raw:
         if not HPO_ID.match(tid):
             rejected.append({"input": tid, "reason": "malformed HPO ID (expected HP:nnnnnnn)"})
             continue
-        rid = onto.resolve_id(tid)
-        if rid is None:
-            rejected.append({"input": tid, "reason": "not found in pinned HPO release"})
+        source = onto.terms.get(tid)
+        if source is None:
+            rid = onto.alt_index.get(tid)
+            if rid is None:
+                rejected.append({"input": tid, "reason": "not found in pinned HPO release"})
+                continue
+            groups.setdefault((rid, status), []).append(
+                {"input_id": tid, "kind": "alt_id", "replaced_by": ""})
             continue
-        term = onto.terms[rid]
-        replaced_from = ""
-        if term.is_obsolete:
-            if term.replaced_by and term.replaced_by in onto.terms:
-                replaced_from, rid = tid, term.replaced_by
-                term = onto.terms[rid]
-            else:
+        if source.is_obsolete:
+            if not source.replaced_by or source.replaced_by not in onto.terms:
                 rejected.append({"input": tid, "reason": "obsolete with no replaced_by"})
                 continue
-        elif rid != tid:
-            replaced_from = tid  # alt_id
-        key = (rid, status)
-        accepted[key] = {
-            "hpo_id": rid, "label": term.name, "status": status, "category": category(onto, rid),
-            "is_obsolete": bool(replaced_from), "replaced_by": rid if replaced_from else "",
-            "input_id": replaced_from or rid, "redundant_with": "",
+            rid = source.replaced_by
+            groups.setdefault((rid, status), []).append(
+                {"input_id": tid, "kind": "obsolete", "replaced_by": rid})
+            continue
+        groups.setdefault((tid, status), []).append(
+            {"input_id": tid, "kind": "current", "replaced_by": ""})
+    rows: list[dict] = []
+    for (rid, status), inputs in groups.items():
+        term = onto.terms[rid]
+        kinds = {item["kind"] for item in inputs}
+        current = sorted(item["input_id"] for item in inputs if item["kind"] == "current")
+        alt = sorted(item["input_id"] for item in inputs if item["kind"] == "alt_id")
+        obsolete = sorted(item["input_id"] for item in inputs if item["kind"] == "obsolete")
+        input_id = (current or alt or obsolete)[0]
+        matched_via = ("current" if kinds == {"current"} else
+                       "alt_id" if kinds == {"alt_id"} else
+                       "obsolete_replaced" if kinds == {"obsolete"} else "multiple")
+        cat = category(onto, rid)
+        ic_val = ic.get(rid)
+        if cat != "phenotypic_abnormality":
+            ic_val = None
+        rows.append({
+            "hpo_id": rid, "label": term.name, "status": status, "category": cat,
+            "is_obsolete": "obsolete" in kinds,
+            "replaced_by": rid if "obsolete" in kinds else "",
+            "replaced_from": ";".join(obsolete),
+            "input_id": input_id,
+            "input_ids": ";".join(sorted({item["input_id"] for item in inputs})),
+            "matched_via": matched_via,
+            "redundant_with": "",
             "n_annotated_genes": counts.get(rid, 0),
-            "ic": None if ic.get(rid) is None else round(ic[rid], 6),
+            "ic": None if ic_val is None else round(ic_val, 6),
             "source_version": onto.version,
-        }
-    rows = sorted(accepted.values(), key=lambda r: (r["status"], r["hpo_id"]))
+            "conflict": "",
+        })
+    status_rank = {"observed": 0, "excluded": 1}
+    rows.sort(key=lambda r: (status_rank.get(r["status"], 2), r["hpo_id"]))
+    by_rid_status = {(r["hpo_id"], r["status"]) for r in rows}
+    conflicting = {
+        r["hpo_id"] for r in rows
+        if (r["hpo_id"], "observed") in by_rid_status and (r["hpo_id"], "excluded") in by_rid_status
+    }
+    for r in rows:
+        if r["hpo_id"] in conflicting:
+            r["conflict"] = "observed_and_excluded"
     observed = [r["hpo_id"] for r in rows if r["status"] == "observed" and r["category"] == "phenotypic_abnormality"]
     for r in rows:
         if r["status"] != "observed" or r["category"] != "phenotypic_abnormality":
@@ -263,8 +314,9 @@ def read_terms(raw: list[tuple[str, str]], onto: Ontology, ic: dict, counts: dic
 
 
 # --------------------------------------------------------------------- outputs
-COLUMNS = ["hpo_id", "label", "status", "category", "is_obsolete", "replaced_by", "input_id",
-           "redundant_with", "n_annotated_genes", "ic", "source_version"]
+COLUMNS = ["hpo_id", "label", "status", "category", "is_obsolete", "replaced_by", "replaced_from",
+           "input_id", "input_ids", "matched_via", "redundant_with", "n_annotated_genes", "ic",
+           "source_version", "conflict"]
 
 
 def write_outputs(out: Path, rows: list[dict], rejected: list[dict], onto: Ontology,
@@ -278,24 +330,35 @@ def write_outputs(out: Path, rows: list[dict], rejected: list[dict], onto: Ontol
             w.writerow({k: ("" if r[k] is None else r[k]) for k in COLUMNS})
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     n_obs = sum(1 for r in rows if r["status"] == "observed" and r["category"] == "phenotypic_abnormality")
+    replaced = sum(1 for r in rows if r["matched_via"] != "current")
+    conflicts = len({r["hpo_id"] for r in rows if r["conflict"]})
+    ann_sha = (provenance.get("gene_annotations") or {}).get("sha256", "")
+    ann_version = f"sha256:{ann_sha[:12]}" if ann_sha else "unknown"
     result = {
         "skill": "hpo-term-reader", "version": _version(), "generated_utc": ts, "demo": demo,
-        "input": input_label, "hpo_version": onto.version, "reference_provenance": provenance,
+        "input": input_label, "hpo_version": onto.version,
+        "gene_annotations_sha256": ann_sha, "gene_annotations_version": ann_version,
+        "reference_provenance": provenance,
         "summary": {"accepted": len(rows), "observed_phenotypic_abnormalities": n_obs,
                     "excluded": sum(1 for r in rows if r["status"] == "excluded"),
-                    "replaced_obsolete_or_alt": sum(1 for r in rows if r["is_obsolete"]),
+                    "replaced_obsolete_or_alt": replaced, "conflicts": conflicts,
                     "rejected": len(rejected)},
         "terms": rows, "rejected": rejected, "disclaimer": DISCLAIMER,
     }
     (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    ann_suffix = f"; annotations sha256:{ann_sha[:12]}" if ann_sha else ""
     lines = ["# HPO Term Reader Report", "",
              f"**Input**: {input_label}{' (SYNTHETIC DEMO)' if demo else ''}  ",
-             f"**HPO release**: {onto.version}  ", f"**Generated**: {ts}", "",
+             f"**HPO release**: {onto.version}{ann_suffix}  ", f"**Generated**: {ts}", "",
              "| hpo_id | label | status | category | IC | note |", "|---|---|---|---|---|---|"]
     for r in rows:
         notes = []
         if r["is_obsolete"]:
-            notes.append(f"replaces {r['input_id']}")
+            notes.append(f"resolved from obsolete {r['replaced_from'] or r['input_id']}")
+        if r["matched_via"] in ("alt_id", "multiple") and not r["is_obsolete"]:
+            notes.append(f"matched via alt_id {r['input_ids']}")
+        if r["conflict"]:
+            notes.append(f"conflict: {r['conflict']}")
         if r["redundant_with"]:
             notes.append(f"ancestor of {r['redundant_with']}")
         if r["category"] != "phenotypic_abnormality":
@@ -307,8 +370,8 @@ def write_outputs(out: Path, rows: list[dict], rejected: list[dict], onto: Ontol
         lines += [f"| {r['input']} | {r['reason']} |" for r in rejected]
     lines += ["", "## Summary", "",
               f"{n_obs} observed phenotypic abnormalities accepted; "
-              f"{result['summary']['excluded']} excluded; {result['summary']['replaced_obsolete_or_alt']} "
-              f"obsolete/alt IDs replaced; {len(rejected)} rejected.", "", f"*{DISCLAIMER}*", ""]
+              f"{result['summary']['excluded']} excluded; {replaced} alt/obsolete IDs resolved; "
+              f"{conflicts} conflicting term(s); {len(rejected)} rejected.", "", f"*{DISCLAIMER}*", ""]
     (out / "report.md").write_text("\n".join(lines), encoding="utf-8")
     _write_repro(out, repro_args, [table, out / "result.json", out / "report.md"])
 
@@ -317,7 +380,7 @@ def _write_repro(out: Path, repro_args: list, files: list[Path]) -> None:
     repro = out / "reproducibility"
     repro.mkdir(parents=True, exist_ok=True)
     if write_portable_commands_sh is not None:
-        write_portable_commands_sh(
+        commands = write_portable_commands_sh(
             out,
             ReproCommand(
                 script_path=Path("skills/hpo-term-reader/hpo_term_reader.py"),
@@ -326,8 +389,8 @@ def _write_repro(out: Path, repro_args: list, files: list[Path]) -> None:
             ),
             repo_root=REPO_ROOT,
         )
-        write_environment_yml(out, "clawbio-hpo-term-reader", [])
-        write_checksums(files, out, anchor=out)
+        environment = write_environment_yml(out, "clawbio-hpo-term-reader", [])
+        write_checksums([*files, commands, environment], out, anchor=out)
     else:  # pragma: no cover
         (repro / "commands.sh").write_text("#!/usr/bin/env bash\n# standalone fallback\n", encoding="utf-8")
         (repro / "environment.yml").write_text("name: clawbio-hpo-term-reader\ndependencies:\n  - python>=3.12\n", encoding="utf-8")
@@ -371,7 +434,11 @@ def main(argv: list[str] | None = None) -> int:
                           "--output", ReproPath(a.output, anchor="output_dir")]
     else:  # pragma: no cover
         repro_args = argv
-    res = run(a.input, a.hpo_obo, a.gene_annotations, a.output, repro_args, a.demo)
+    try:
+        res = run(a.input, a.hpo_obo, a.gene_annotations, a.output, repro_args, a.demo)
+    except (OSError, ValueError) as exc:
+        print(f"hpo-term-reader: {exc}", file=sys.stderr)
+        return 2
     print(f"hpo-term-reader: {len(res['rows'])} accepted, {len(res['rejected'])} rejected -> {a.output}")
     return 0
 
