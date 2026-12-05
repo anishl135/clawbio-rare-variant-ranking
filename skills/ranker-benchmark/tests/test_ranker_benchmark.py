@@ -180,7 +180,7 @@ R~C: 0.096, R~G: 0.016, R~I: -0.09, R~P: -0.07, R~T: -0.033, C~G: 0.135, C~I: -0
     },
     "phenotype_hpoa": {
       "file": "phenotype.hpoa",
-      "sha256": "a57d4820a0cdac0306cd31042d5c071b7b1c30f05a27a997eb7b4233a56719b3"
+      "sha256": "3c9aa2bc91300ebb5fefc90ae971815f5ce6836ebe21503b4fe4fa9748ac9372"
     },
     "genes_to_phenotype": {
       "file": "genes_to_phenotype.txt",
