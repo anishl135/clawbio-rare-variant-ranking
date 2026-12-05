@@ -194,7 +194,7 @@ Points thresholds are experimental defaults.
     },
     "phenotype_hpoa": {
       "file": "synthetic_phenotype.hpoa",
-      "sha256": "a57d4820a0cdac0306cd31042d5c071b7b1c30f05a27a997eb7b4233a56719b3"
+      "sha256": "3c9aa2bc91300ebb5fefc90ae971815f5ce6836ebe21503b4fe4fa9748ac9372"
     },
     "genes_to_disease": {
       "file": "synthetic_genes_to_disease.txt",
