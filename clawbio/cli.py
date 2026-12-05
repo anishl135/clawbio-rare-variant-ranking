@@ -1350,6 +1350,14 @@ SKILLS = {
         "extra_path_flags": {"--reference", "--columns"},
         "accepts_genotypes": False,
     },
+    "ctweight": {
+        "script": SKILLS_DIR / "celltype-variant-weighter" / "celltype_variant_weighter.py",
+        "extra_path_flags": {"--celltypes", "--hpo-terms", "--specificity-source"},
+        "demo_args": ["--demo"],
+        "description": "Cell-type variant weighter (gene specificity to phenotype cell types -> block-T evidence)",
+        "allowed_extra_flags": {"--celltypes", "--hpo-terms", "--specificity-source", "--case-id", "--percentile-strong", "--percentile-moderate", "--concentration"},
+        "accepts_genotypes": False,
+    },
 }
 
 

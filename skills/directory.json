@@ -400,6 +400,27 @@
       ]
     },
     {
+      "name": "celltype-variant-weighter",
+      "slug": "celltype-variant-weighter",
+      "license": "MIT",
+      "description": "Weight each candidate variant's gene by how specifically it is expressed in the cell types linked to the proband's HPO terms, as a percentile against all genes, and emit block-T evidence rows (points, status, sources) for the variant ranker.",
+      "version": "0.1.0",
+      "trigger_keywords": [
+        "weight variants by cell type",
+        "cell type weighting",
+        "gene specificity to phenotype cell types",
+        "cell-type context for candidates",
+        "does this gene act in the right cells"
+      ],
+      "tags": [
+        "cell-type",
+        "variant-prioritisation",
+        "rare-disease",
+        "expression-specificity",
+        "evidence-ledger"
+      ]
+    },
+    {
       "name": "claw-amplicon-qc",
       "slug": "claw-amplicon-qc",
       "license": "MIT",

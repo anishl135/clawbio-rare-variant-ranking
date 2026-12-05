@@ -1,7 +1,7 @@
 {
   "version": "1.0.0",
   "generated_by": "scripts/generate_catalog.py",
-  "skill_count": 111,
+  "skill_count": 112,
   "galaxy_tool_count": 8182,
   "skills": [
     {
@@ -713,6 +713,49 @@
       "license": "MIT",
       "model_license": "",
       "data_license": ""
+    },
+    {
+      "name": "celltype-variant-weighter",
+      "cli_alias": "ctweight",
+      "description": "Weight each candidate variant's gene by how specifically it is expressed in the cell types linked to the proband's HPO terms, as a percentile against all genes, and emit block-T evidence rows (points, status, sources) for the variant ranker.",
+      "version": "0.1.0",
+      "status": "planned",
+      "maturity_tier": "cli-registered",
+      "maturity_evidence": {
+        "has_skill_md": true,
+        "has_script": true,
+        "has_tests": true,
+        "has_demo": true,
+        "cli_registered": true,
+        "benchmark_validated": false
+      },
+      "has_script": true,
+      "has_tests": true,
+      "has_demo": true,
+      "demo_command": "python clawbio.py run ctweight --demo",
+      "dependencies": [
+        "python>=3.12",
+        "numpy>=1.26",
+        "matplotlib>=3.8"
+      ],
+      "tags": [
+        "cell-type",
+        "variant-prioritisation",
+        "rare-disease",
+        "expression-specificity",
+        "evidence-ledger"
+      ],
+      "trigger_keywords": [
+        "weight variants by cell type",
+        "cell type weighting",
+        "gene specificity to phenotype cell types",
+        "cell-type context for candidates",
+        "does this gene act in the right cells"
+      ],
+      "chaining_partners": [],
+      "license": "MIT",
+      "model_license": "",
+      "data_license": "MIT (bundled synthetic demo fixtures). External optional input: Human Protein Atlas single-cell data under CC BY-SA 4.0, not bundled."
     },
     {
       "name": "claw-amplicon-qc",
