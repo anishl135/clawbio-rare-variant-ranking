@@ -21,7 +21,7 @@ metadata:
       type: file
       format:
         - csv
-      description: Candidate variants (docs/data_contracts.md section 1); at least one of gene_symbol, gene_id required
+      description: Candidate variants; at least one of gene_symbol, gene_id required
       required: true
     - name: celltypes_per_phenotype
       type: file
@@ -41,6 +41,12 @@ metadata:
         - tsv
       description: Same atlas long table used by hpo-celltype-mapper (Gene name, Cell type, nTPM/nCPM)
       required: true
+    - name: atlas_version
+      type: string
+      format:
+        - txt
+      description: Human Protein Atlas release (e.g. v24); recorded in evidence rows and result.json
+      required: false
   outputs:
     - name: celltype_weights
       type: file
@@ -77,6 +83,8 @@ metadata:
       description: SYNTHETIC 12-variant candidate list
     - path: examples/synthetic_celltypes_per_phenotype.csv
       description: SYNTHETIC mapper output (includes one NO_CELL_TYPE_FOUND term)
+    - path: examples/synthetic_single_cell_type.tsv
+      description: SYNTHETIC 12-cell-type atlas used as the demo's specificity source
   endpoints:
     cli: python skills/celltype-variant-weighter/celltype_variant_weighter.py --input {candidates} --celltypes {celltypes_per_phenotype} --specificity-source {specificity_source} --output {output_dir}
   openclaw:
@@ -92,6 +100,8 @@ metadata:
     install:
       - kind: pip
         package: numpy
+      - kind: pip
+        package: matplotlib
     trigger_keywords:
       - weight variants by cell type
       - cell type weighting
@@ -120,15 +130,15 @@ You are **Cell-Type Variant Weighter**, a specialised ClawBio agent for cell-typ
 
 ## Why This Exists
 
-- **Without it**: Two rare, predicted-damaging candidates look identical, even when one gene acts in the phenotype's cell types and the other does not (slide 7).
+- **Without it**: Two rare, predicted-damaging candidates look identical, even when one gene acts in the phenotype's cell types and the other does not.
 - **With it**: Each gene gets a percentile-based relevance score, bounded points (−1 to +2), and a status that explains itself.
-- **Why ClawBio**: The score is a deterministic transform of published or computed associations and a pinned atlas, and every point traces to a cell type, a term and a q-value.
+- **Why ClawBio**: The score is a deterministic transform of published or computed associations and a pinned atlas, and every point traces to a cell type, a term, a q-value and an atlas release.
 
 ## Core Capabilities
 
 1. **Relevance score**: IC-weighted mean specificity of the gene in each term's significant cell types.
 2. **Genome-wide null**: The candidate's score is ranked against every expressed gene in the atlas (percentile), so atlas size does not distort it.
-3. **Off-target check**: Flags genes whose expression is *concentrated* in cell types unrelated to the observed terms, or linked to **excluded** terms.
+3. **Off-target check**: Flags genes whose expression is *concentrated* in cell types unrelated to the observed terms.
 4. **Bounded points**: Converts percentile and status into block-T points with explicit, configurable thresholds.
 5. **Explicit statuses**: `OK`, `NO_CELL_TYPE_CONTEXT`, `GENE_NOT_IN_ATLAS`, `CONCENTRATED_UNRELATED`.
 
@@ -144,6 +154,7 @@ You are **Cell-Type Variant Weighter**, a specialised ClawBio agent for cell-typ
 | Cell types per phenotype | `.csv` | `hpo_id, cell_type, q_value, status, atlas` | output of `hpo-celltype-mapper` |
 | HPO terms | `.csv` | `hpo_id, status, ic` | output of `hpo-term-reader` |
 | Specificity source | `.tsv` | `Gene name`, `Cell type`, `nTPM` or `nCPM` | `examples/synthetic_single_cell_type.tsv` |
+| Atlas version | string | Human Protein Atlas release, e.g. `v24` | `--atlas-version v24` |
 
 ## Workflow
 
@@ -156,7 +167,7 @@ When the user asks to add cell-type context to candidates:
 5. **Null and percentile** *(prescriptive)*: Compute `CT` for every expressed gene and record the candidate's percentile.
 6. **Off-target** *(prescriptive)*: Let `c* = argmax_c s_gc`. If `c* ∉ ∪C_t` and `s_gc* ≥ --concentration` (default 0.5), the status is `CONCENTRATED_UNRELATED`.
 7. **Points** *(prescriptive)*: `CONCENTRATED_UNRELATED` → −1 (off-target takes precedence); otherwise ≥ 95th percentile → +2; ≥ 80th → +1; else 0. `GENE_NOT_IN_ATLAS` → 0.
-8. **Report** *(flexible)*: Explain each gene's points in one sentence, naming the cell type and term.
+8. **Report** *(flexible)*: Report each gene's points in the table, naming the top relevant cell type and its share; the evidence rows carry every contributing term, cell type and q-value.
 
 ## CLI Reference
 
@@ -165,6 +176,7 @@ When the user asks to add cell-type context to candidates:
 python skills/celltype-variant-weighter/celltype_variant_weighter.py \
   --input candidates.csv --celltypes celltypes_per_phenotype.csv \
   --hpo-terms hpo_terms.csv --specificity-source rna_single_cell_type.tsv \
+  --atlas-version HPA_v24 \
   --percentile-strong 95 --percentile-moderate 80 --concentration 0.5 --output <dir>
 
 # Demo mode (synthetic data)
@@ -204,17 +216,21 @@ Expected output: for 11 **synthetic** candidate genes (across 12 variants), 3 ge
 ## Example Output
 
 ```markdown
-# Cell-Type Variant Weighter Report (SYNTHETIC DEMO, illustrative values)
+# Cell-Type Variant Weighter Report
 
-**Contributing terms**: HP:0001250 (IC weight 0.42), HP:0001263 (dropped: NO_CELL_TYPE_FOUND)
-**Relevant cell types**: inhibitory interneuron, glutamatergic neuron
+**Input**: synthetic_candidates.csv (SYNTHETIC DEMO)
+**Atlas**: synthetic_single_cell_type.tsv (synthetic; 130 expressed genes = null population)
+**Relevant cell types**: excitatory neuron, inhibitory neuron
+**Term weights (IC-normalised)**: HP:9000101=1.00
 
-| variant_id | gene | CT percentile | top relevant cell type | top overall cell type | points_T | status |
-|---|---|---|---|---|---|---|
-| SYN_V003 | SYNGENE_A | 98.7 | inhibitory interneuron | inhibitory interneuron | +2 | OK |
-| SYN_V007 | SYNGENE_B | 84.1 | glutamatergic neuron | astrocyte | +1 | OK |
-| SYN_V010 | SYNGENE_C | 12.0 | — | hepatocyte (0.71) | −1 | CONCENTRATED_UNRELATED |
-| SYN_V012 | SYNGENE_D | — | — | — | 0 | GENE_NOT_IN_ATLAS |
+| gene | CT percentile | top relevant cell type (share) | top overall cell type (share) | points_T | status |
+|---|---|---|---|---|---|
+| SYNGENE_A | 99.6 | inhibitory neuron (0.70) | inhibitory neuron (0.70) | +2 | OK |
+| SYNGENE_B | 98.1 | excitatory neuron (0.45) | excitatory neuron (0.45) | +2 | OK |
+| SYNGENE_C | 0.4 | excitatory neuron (0.01) | hepatocyte (0.75) | -1 | CONCENTRATED_UNRELATED |
+| SYNGENE_K | - | - | - | +0 | GENE_NOT_IN_ATLAS |
+
+Points: expression concentrated (share >= 0.5) in an unrelated cell type -> -1; otherwise percentile against all expressed atlas genes (95th -> +2, 80th -> +1). Broad expression is never penalised.
 
 *ClawBio is a research and educational tool. It is not a medical device and does not provide clinical diagnoses. Consult a healthcare professional before making any medical decisions.*
 ```
@@ -249,12 +265,14 @@ output_directory/
 - **You will want to give points when no cell type was found.** Do not. With no context the block is neutral (0) and the status says why.
 - **Gene symbols do not always match atlas identifiers.** The skill joins on Ensembl `gene_id` first (ignoring its version suffix), falls back to `gene_symbol`, and reports unmatched genes as `GENE_NOT_IN_ATLAS` rather than dropping them.
 - **Do not use a different atlas from the mapper.** The cell types and specificity must come from the same source, or the score is meaningless.
+- **A content hash is not a release.** Pass `--atlas-version` (e.g. `v24`) so every evidence row names the atlas release; the full SHA-256 is recorded separately in `result.json`.
+- **The mapper output contains observed terms only.** Do not expect excluded-term evidence here. If you need an excluded-term off-target check, extend the mapper output rather than inventing it.
 
 ## Safety
 
 - **Local-first**: Pure local computation
 - **Disclaimer**: Every report includes the ClawBio medical disclaimer
-- **Audit trail**: Every point is an evidence row with term, cell type, q-value and atlas version
+- **Audit trail**: Every point is an evidence row with the contributing terms, cell types, q-values and atlas version; the full atlas SHA-256 is in `result.json`
 - **No hallucinated science**: Thresholds live in `DEFAULTS` in the script and are labelled experimental
 
 ## Agent Boundary
@@ -281,5 +299,5 @@ The agent (LLM) dispatches and explains. The skill (Python) executes. The agent 
 ## Citations
 
 - Skene N.G. & Grant S.G.N. (2016) *Frontiers in Neuroscience*. EWCE specificity definition
-- Schilder, Murphy, Dash et al. (2026) *Genome Medicine*: weighting candidate variants by cell-type specificity (as cited on the ClawBio Doha 2026 slides; resolve the DOI before release)
+- Schilder B.M., Murphy K.B., Dash H., et al. (2026) *Genome Medicine* 18: [Cell type-specific contextualisation of the human phenome](https://doi.org/10.1186/s13073-026-01692-0). doi:10.1186/s13073-026-01692-0
 - Karlsson M. et al. (2021) *Science Advances*. Human Protein Atlas single-cell-type data

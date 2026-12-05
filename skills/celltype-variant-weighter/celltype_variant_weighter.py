@@ -59,7 +59,7 @@ def _version() -> str:
 DEFAULTS = {"percentile_strong": 95.0, "points_strong": 2.0, "percentile_moderate": 80.0,
             "points_moderate": 1.0, "concentration": 0.5, "points_unrelated": -1.0}  # experimental
 EVIDENCE_COLS = ["case_id", "variant_id", "block", "field", "raw_value", "rule", "points", "status",
-                 "source", "source_version", "query_or_file", "retrieved_at"]
+                 "source", "source_version", "query_or_file", "retrieved_at", "hpo_ids", "cell_types", "q_values"]
 
 
 class WeighterAtlas:
@@ -173,6 +173,21 @@ def load_celltypes(path: Path) -> dict[str, list[str]]:
     return sig
 
 
+def load_celltype_q(path: Path) -> dict[str, dict[str, float]]:
+    """Return {hpo_id: {cell_type: q_value}} from the mapper output."""
+    q: dict[str, dict[str, float]] = {}
+    with path.open(encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            if row.get("status") != "SIGNIFICANT" or not row.get("cell_type"):
+                continue
+            try:
+                value = float(row.get("q_value") or "")
+            except (TypeError, ValueError):
+                continue
+            q.setdefault(row["hpo_id"].strip(), {})[row["cell_type"].strip()] = value
+    return q
+
+
 def load_celltype_atlas(path: Path) -> set[str]:
     """Return the atlas basenames recorded in the mapper output."""
     with path.open(encoding="utf-8") as fh:
@@ -209,7 +224,9 @@ def percentile(value: float, population: np.ndarray) -> float:
 
 
 def weigh(candidates: list[dict], celltypes: dict[str, list[str]], ic: dict[str, float], atlas: WeighterAtlas,
-          params: dict, case_id: str, version: str, retrieved: str) -> dict:
+          params: dict, case_id: str, version: str, retrieved: str,
+          q_values: dict[str, dict[str, float]] | None = None,
+          query_or_file: str = "celltypes_per_phenotype.csv") -> dict:
     contributing = {t: [c for c in cts if c in atlas.cell_types] for t, cts in celltypes.items()}
     contributing = {t: cts for t, cts in contributing.items() if cts}
     omega, ic_dropped, ic_fallback = compute_term_weights(sorted(contributing), ic)
@@ -230,7 +247,8 @@ def weigh(candidates: list[dict], celltypes: dict[str, list[str]], ic: dict[str,
         if key in genes_out:
             continue
         row = {"gene_symbol": key, "ct_score": None, "percentile": None, "top_relevant_cell_type": "",
-               "top_overall_cell_type": "", "top_overall_share": None, "points_T": 0.0, "status": ""}
+               "top_relevant_share": None, "top_overall_cell_type": "", "top_overall_share": None,
+               "points_T": 0.0, "status": ""}
         if not used:
             row["status"] = "NO_CELL_TYPE_CONTEXT"
         elif gi is None:
@@ -241,9 +259,11 @@ def weigh(candidates: list[dict], celltypes: dict[str, list[str]], ic: dict[str,
             pct = percentile(score, ct_all)
             top = int(np.argmax(s))
             top_ct = atlas.cell_types[top]
+            top_rel = int(np.argmax(s[rel_idx])) if rel_idx else None
             off_target = top_ct not in relevant and float(s[top]) >= params["concentration"]
             row.update({"ct_score": round(score, 5), "percentile": round(pct, 2),
-                        "top_relevant_cell_type": relevant[int(np.argmax(s[rel_idx]))] if rel_idx else "",
+                        "top_relevant_cell_type": relevant[top_rel] if top_rel is not None else "",
+                        "top_relevant_share": round(float(s[rel_idx[top_rel]]), 3) if top_rel is not None else None,
                         "top_overall_cell_type": top_ct, "top_overall_share": round(float(s[top]), 3)})
             if off_target:
                 row["points_T"], row["status"] = params["points_unrelated"], "CONCENTRATED_UNRELATED"
@@ -255,6 +275,13 @@ def weigh(candidates: list[dict], celltypes: dict[str, list[str]], ic: dict[str,
                 row["status"] = "OK"
         genes_out[key] = row
     genes_out = dict(sorted(genes_out.items()))
+    detail_pairs = [(t, c) for t in sorted(used) for c in used[t]]
+    hpo_ids = ";".join(t for t, _ in detail_pairs)
+    detail_cell_types = ";".join(c for _, c in detail_pairs)
+    q_str = ";".join(
+        "" if q_values is None or c not in q_values.get(t, {}) else f"{q_values[t][c]:g}"
+        for t, c in detail_pairs
+    )
     evidence = []
     rule = (f"top cell type unrelated & share>={params['concentration']:g}:{params['points_unrelated']:g}; "
             f"percentile>={params['percentile_strong']:g}:+{params['points_strong']:g}; "
@@ -265,9 +292,10 @@ def weigh(candidates: list[dict], celltypes: dict[str, list[str]], ic: dict[str,
                          "field": "celltype_specificity_percentile",
                          "raw_value": "" if g["percentile"] is None else g["percentile"], "rule": rule,
                          "points": g["points_T"], "status": g["status"],
-                         "source": f"{atlas.label} x celltypes_per_phenotype ({', '.join(relevant) or 'none'})",
-                         "source_version": version, "query_or_file": "celltypes_per_phenotype.csv",
-                         "retrieved_at": retrieved})
+                         "source": f"{atlas.label} x {query_or_file} ({', '.join(relevant) or 'none'})",
+                         "source_version": version, "query_or_file": query_or_file,
+                         "retrieved_at": retrieved, "hpo_ids": hpo_ids,
+                         "cell_types": detail_cell_types, "q_values": q_str})
     return {"genes": genes_out, "evidence": evidence, "relevant": relevant, "omega": omega,
             "ic_dropped": ic_dropped, "ic_fallback": ic_fallback, "n_background": len(atlas.genes)}
 
@@ -281,19 +309,19 @@ def _csv(path: Path, rows: list[dict], cols: list[str]) -> None:
 
 
 def write_outputs(out: Path, res: dict, atlas: WeighterAtlas, params: dict, repro_args: list,
-                  demo: bool, label: str, provenance: dict) -> None:
+                  demo: bool, label: str, provenance: dict, atlas_version: str) -> None:
     tables, figs = out / "tables", out / "figures"
     tables.mkdir(parents=True, exist_ok=True)
     figs.mkdir(parents=True, exist_ok=True)
-    cols = ["gene_symbol", "ct_score", "percentile", "top_relevant_cell_type", "top_overall_cell_type",
-            "top_overall_share", "points_T", "status"]
+    cols = ["gene_symbol", "ct_score", "percentile", "top_relevant_cell_type", "top_relevant_share",
+            "top_overall_cell_type", "top_overall_share", "points_T", "status"]
     files = [tables / "celltype_weights.csv", tables / "evidence_rows.csv", figs / "candidate_specificity_heatmap.png"]
     _csv(files[0], list(res["genes"].values()), cols)
     _csv(files[1], res["evidence"], EVIDENCE_COLS)
     _heatmap(files[2], res, atlas)
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     result = {"skill": "celltype-variant-weighter", "version": _version(), "generated_utc": ts, "demo": demo,
-              "input": label, "atlas": atlas.label, "atlas_sha256": atlas.sha256,
+              "input": label, "atlas": atlas.label, "atlas_version": atlas_version, "atlas_sha256": atlas.sha256,
               "reference_provenance": provenance, "params": params,
               "relevant_cell_types": res["relevant"], "term_weights": res["omega"],
               "term_weights_dropped": res["ic_dropped"], "term_weights_fallback": res["ic_fallback"],
@@ -301,7 +329,7 @@ def write_outputs(out: Path, res: dict, atlas: WeighterAtlas, params: dict, repr
     (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     lines = ["# Cell-Type Variant Weighter Report", "",
              f"**Input**: {label}{' (SYNTHETIC DEMO)' if demo else ''}  ",
-             f"**Atlas**: {atlas.label} ({res['n_background']} expressed genes = null population)  ",
+             f"**Atlas**: {atlas.label} ({atlas_version}; {res['n_background']} expressed genes = null population)  ",
              f"**Relevant cell types**: {', '.join(res['relevant']) or 'none (NO_CELL_TYPE_CONTEXT)'}  ",
              f"**Term weights (IC-normalised)**: {', '.join(f'{t}={w:.2f}' for t, w in res['omega'].items()) or '-'}  "]
     if res["ic_dropped"]:
@@ -310,12 +338,13 @@ def write_outputs(out: Path, res: dict, atlas: WeighterAtlas, params: dict, repr
     if res["ic_fallback"]:
         lines.append("**IC fallback**: no contributing term had a positive IC; equal weights used  ")
     lines += ["",
-              "| gene | CT percentile | top relevant cell type | top overall cell type (share) | points_T | status |",
+              "| gene | CT percentile | top relevant cell type (share) | top overall cell type (share) | points_T | status |",
               "|---|---|---|---|---|---|"]
     for g in res["genes"].values():
         pct = "-" if g["percentile"] is None else f"{g['percentile']:.1f}"
+        rel_share = "" if g["top_relevant_share"] is None else f" ({g['top_relevant_share']:.2f})"
         share = "" if g["top_overall_share"] is None else f" ({g['top_overall_share']:.2f})"
-        lines.append(f"| {g['gene_symbol']} | {pct} | {g['top_relevant_cell_type'] or '-'} | "
+        lines.append(f"| {g['gene_symbol']} | {pct} | {g['top_relevant_cell_type'] or '-'}{rel_share} | "
                      f"{(g['top_overall_cell_type'] or '-') + share} | {g['points_T']:+g} | {g['status']} |")
     lines += ["", "Points: expression concentrated (share >= "
               f"{params['concentration']:g}) in an unrelated cell type -> {params['points_unrelated']:g}; otherwise "
@@ -327,7 +356,7 @@ def write_outputs(out: Path, res: dict, atlas: WeighterAtlas, params: dict, repr
     files += [out / "result.json", out / "report.md"]
     (out / "reproducibility").mkdir(exist_ok=True)
     if write_portable_commands_sh is not None:
-        write_portable_commands_sh(
+        commands = write_portable_commands_sh(
             out,
             ReproCommand(
                 script_path=Path("skills/celltype-variant-weighter/celltype_variant_weighter.py"),
@@ -336,8 +365,8 @@ def write_outputs(out: Path, res: dict, atlas: WeighterAtlas, params: dict, repr
             ),
             repo_root=REPO_ROOT,
         )
-        write_environment_yml(out, "clawbio-celltype-variant-weighter", ["numpy>=1.26", "matplotlib>=3.8"])
-        write_checksums(files, out, anchor=out)
+        environment = write_environment_yml(out, "clawbio-celltype-variant-weighter", ["numpy>=1.26", "matplotlib>=3.8"])
+        write_checksums([*files, commands, environment], out, anchor=out)
 
 
 def _heatmap(path: Path, res: dict, atlas: WeighterAtlas) -> None:
@@ -370,14 +399,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--percentile-strong", type=float, default=DEFAULTS["percentile_strong"])
     p.add_argument("--percentile-moderate", type=float, default=DEFAULTS["percentile_moderate"])
     p.add_argument("--concentration", type=float, default=DEFAULTS["concentration"])
+    p.add_argument("--atlas-version", help="Human Protein Atlas release, e.g. v24 (recorded in evidence rows)")
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--demo", action="store_true")
     a = p.parse_args(argv)
     if a.demo:
         a.input, a.celltypes = EXAMPLES / "synthetic_candidates.csv", EXAMPLES / "synthetic_celltypes_per_phenotype.csv"
         a.specificity_source, a.case_id = EXAMPLES / "synthetic_single_cell_type.tsv", "SYNTHETIC_CASE_01"
+        a.atlas_version = a.atlas_version or "synthetic"
     if not (a.input and a.celltypes and a.specificity_source):
         p.error("need --input, --celltypes and --specificity-source (or --demo)")
+    atlas_version = a.atlas_version or "unversioned"
     params = dict(DEFAULTS, percentile_strong=a.percentile_strong, percentile_moderate=a.percentile_moderate,
                   concentration=a.concentration)
     with a.input.open(encoding="utf-8") as fh:
@@ -395,7 +427,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     retrieved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     res = weigh(cands, load_celltypes(a.celltypes), load_ic(a.hpo_terms), atlas, params, a.case_id,
-                atlas.sha256[:12], retrieved)
+                atlas_version, retrieved, q_values=load_celltype_q(a.celltypes),
+                query_or_file=a.celltypes.name)
     a.output.mkdir(parents=True, exist_ok=True)
     provenance = {
         "input": _file_prov(a.input),
@@ -406,11 +439,14 @@ def main(argv: list[str] | None = None) -> int:
     if ReproPath is not None:
         if a.demo:
             repro_args = ["--demo", "--output", ReproPath(a.output, anchor="output_dir")]
+            if atlas_version != "synthetic":
+                repro_args += ["--atlas-version", atlas_version]
         else:
             repro_args = ["--input", ReproPath(a.input, anchor="auto"),
                           "--celltypes", ReproPath(a.celltypes, anchor="auto"),
                           "--specificity-source", ReproPath(a.specificity_source, anchor="auto"),
                           "--case-id", a.case_id,
+                          "--atlas-version", atlas_version,
                           "--percentile-strong", str(a.percentile_strong),
                           "--percentile-moderate", str(a.percentile_moderate),
                           "--concentration", str(a.concentration),
@@ -419,7 +455,8 @@ def main(argv: list[str] | None = None) -> int:
                 repro_args += ["--hpo-terms", ReproPath(a.hpo_terms, anchor="auto")]
     else:  # pragma: no cover
         repro_args = argv
-    write_outputs(a.output, res, atlas, params, repro_args, a.demo, a.input.name, provenance)
+    write_outputs(a.output, res, atlas, params, repro_args, a.demo, a.input.name, provenance,
+                  atlas_version=atlas_version)
     print(f"celltype-variant-weighter: {len(res['genes'])} genes weighted -> {a.output}")
     return 0
 
