@@ -1350,6 +1350,38 @@ SKILLS = {
         "extra_path_flags": {"--reference", "--columns"},
         "accepts_genotypes": False,
     },
+    "hpo-match": {
+        "script": SKILLS_DIR / "hpo-gene-phenotype-matcher" / "hpo_gene_phenotype_matcher.py",
+        "extra_path_flags": {"--candidates", "--hpo-obo", "--phenotype-hpoa", "--genes-to-disease", "--hpo-snapshot"},
+        "demo_args": ["--demo"],
+        "description": "HPO gene-phenotype matcher (OMIM/ORPHA phenotype similarity via HPO annotations + MOI consistency)",
+        "allowed_extra_flags": {"--candidates", "--hpo-obo", "--phenotype-hpoa", "--genes-to-disease", "--hpo-snapshot", "--mask-genes", "--case-id"},
+        "accepts_genotypes": False,
+    },
+    "hpo2cell": {
+        "script": SKILLS_DIR / "hpo-celltype-mapper" / "hpo_celltype_mapper.py",
+        "extra_path_flags": {"--hpo-obo", "--association-table", "--specificity-source", "--gene-annotations", "--cl-map"},
+        "demo_args": ["--demo"],
+        "description": "HPO cell-type mapper (phenotype -> significant cell types, EWCE-style, explicit negatives)",
+        "allowed_extra_flags": {"--hpo-obo", "--association-table", "--specificity-source", "--gene-annotations", "--cl-map", "--exclude-genes", "--fdr", "--min-genes", "--min-expr", "--n-boot", "--boot-max-genes", "--seed"},
+        "accepts_genotypes": False,
+    },
+    "ctweight": {
+        "script": SKILLS_DIR / "celltype-variant-weighter" / "celltype_variant_weighter.py",
+        "extra_path_flags": {"--celltypes", "--hpo-terms", "--specificity-source"},
+        "demo_args": ["--demo"],
+        "description": "Cell-type variant weighter (gene specificity to phenotype cell types -> block-T evidence)",
+        "allowed_extra_flags": {"--celltypes", "--hpo-terms", "--specificity-source", "--case-id", "--percentile-strong", "--percentile-moderate", "--concentration"},
+        "accepts_genotypes": False,
+    },
+    "rvrank": {
+        "script": SKILLS_DIR / "rare-variant-ranker" / "rare_variant_ranker.py",
+        "extra_path_flags": {"--celltype-evidence", "--phenotype-evidence", "--moi-consistency", "--weights"},
+        "demo_args": ["--demo"],
+        "description": "Rare variant ranker (transparent points score, baseline vs cell-type ranks, evidence ledger)",
+        "allowed_extra_flags": {"--celltype-evidence", "--phenotype-evidence", "--moi-consistency", "--enable-block", "--weights", "--case-id"},
+        "accepts_genotypes": False,
+    },
 }
 
 

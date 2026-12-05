@@ -400,6 +400,27 @@
       ]
     },
     {
+      "name": "celltype-variant-weighter",
+      "slug": "celltype-variant-weighter",
+      "license": "MIT",
+      "description": "Weight each candidate variant's gene by how specifically it is expressed in the cell types linked to the proband's HPO terms, as a percentile against all genes, and emit block-T evidence rows (points, status, sources) for the variant ranker.",
+      "version": "0.1.0",
+      "trigger_keywords": [
+        "weight variants by cell type",
+        "cell type weighting",
+        "gene specificity to phenotype cell types",
+        "cell-type context for candidates",
+        "does this gene act in the right cells"
+      ],
+      "tags": [
+        "cell-type",
+        "variant-prioritisation",
+        "rare-disease",
+        "expression-specificity",
+        "evidence-ledger"
+      ]
+    },
+    {
       "name": "claw-amplicon-qc",
       "slug": "claw-amplicon-qc",
       "license": "MIT",
@@ -1404,6 +1425,52 @@
       ]
     },
     {
+      "name": "hpo-celltype-mapper",
+      "slug": "hpo-celltype-mapper",
+      "license": "MIT",
+      "description": "Map each proband HPO term to the cell types whose expression is significantly enriched for that term's gene set (published phenotype-to-cell-type table, or an EWCE-style bootstrap on a single-cell atlas), with p, FDR and an explicit NO_CELL_TYPE_FOUND result when nothing passes.",
+      "version": "0.1.0",
+      "trigger_keywords": [
+        "phenotype to cell type",
+        "hpo cell types",
+        "which cell types explain this phenotype",
+        "cell types behind the phenotype",
+        "expression weighted cell type enrichment",
+        "ewce hpo"
+      ],
+      "tags": [
+        "hpo",
+        "cell-type",
+        "single-cell",
+        "enrichment",
+        "rare-disease",
+        "ewce"
+      ]
+    },
+    {
+      "name": "hpo-gene-phenotype-matcher",
+      "slug": "hpo-gene-phenotype-matcher",
+      "license": "MIT",
+      "description": "Score how well each candidate gene's known disease phenotypes (HPO annotations of OMIM, Orphanet and DECIPHER diseases) match a proband's HPO terms using IC-based semantic similarity against a genome-wide null, and report each gene's disease modes of inheritance for genotype-consistency checks.",
+      "version": "0.1.0",
+      "trigger_keywords": [
+        "gene phenotype match",
+        "hpo similarity",
+        "omim phenotype match",
+        "does this gene fit the phenotype",
+        "mode of inheritance check",
+        "phenotype driven gene ranking"
+      ],
+      "tags": [
+        "hpo",
+        "omim",
+        "orphanet",
+        "phenotype-similarity",
+        "mode-of-inheritance",
+        "rare-disease"
+      ]
+    },
+    {
       "name": "igv-validator",
       "slug": "igv-validator",
       "license": "MIT",
@@ -2219,6 +2286,29 @@
         "loss-of-function",
         "variant-burden",
         "lof"
+      ]
+    },
+    {
+      "name": "rare-variant-ranker",
+      "slug": "rare-variant-ranker",
+      "license": "MIT",
+      "description": "Rank a proband's candidate variants with a transparent experimental points score (rarity, consequence, gene intolerance, inheritance), optionally adding block-T cell-type evidence, and report baseline vs cell-type ranks, rank change, missing evidence and a fully rebuildable evidence ledger.",
+      "version": "0.1.0",
+      "trigger_keywords": [
+        "rank candidate variants",
+        "prioritise variants for this proband",
+        "rare disease variant ranking",
+        "baseline vs cell type ranking",
+        "which variant first",
+        "evidence ledger"
+      ],
+      "tags": [
+        "variant-prioritisation",
+        "rare-disease",
+        "evidence-ledger",
+        "explainability",
+        "gnomad",
+        "vep"
       ]
     },
     {

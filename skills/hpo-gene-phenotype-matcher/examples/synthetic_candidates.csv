@@ -1,0 +1,13 @@
+variant_id,chrom,pos,ref,alt,gene_symbol,gene_id,consequence,inheritance,gnomad_ac,gnomad_an,gnomad_af,gnomad_version,loftee,alphamissense,spliceai_max,loeuf,mis_z,clinvar,revel,cadd_phred
+SYN_V001,chr1,1000101,C,T,SYNGENE_E,SYNG53011047,stop_gained,de_novo,0,1614000,0.0,v4.1,HC,,,0.2,,Pathogenic,,
+SYN_V002,chr2,2000202,G,A,SYNGENE_C,SYNG53011045,missense_variant,inherited_het,3,1614000,1.9e-06,v4.1,,0.81,,,2.1,,,
+SYN_V003,chr3,3000303,A,G,SYNGENE_A,SYNG53011043,missense_variant,de_novo,0,1614000,0.0,v4.1,,0.72,,,3.5,Uncertain_significance,,
+SYN_V004,chr4,4000404,T,C,SYNGENE_H,SYNG53011050,missense_variant,de_novo,1,1614000,6.2e-07,v4.1,,0.61,,,1.0,,,
+SYN_V005,chr5,5000505,C,G,SYNGENE_F,SYNG53011048,missense_variant,inherited_het,12,1614000,7.4e-06,v4.1,,0.45,,,0.5,,,
+SYN_V006,chr6,6000606,G,T,SYNGENE_G,SYNG53011049,frameshift_variant,inherited_het,0,1614000,0.0,v4.1,HC,,,0.3,,,,
+SYN_V007,chr7,7000707,A,T,SYNGENE_B,SYNG53011044,intron_variant,de_novo,0,1614000,0.0,v4.1,,,0.62,,,,,
+SYN_V008,chr8,8000808,C,A,SYNGENE_J,SYNG53011052,missense_variant,de_novo,2,1614000,1.2e-06,v4.1,,0.58,,,3.2,,,
+SYN_V009,chr9,9000909,G,C,SYNGENE_I,SYNG53011051,missense_variant,compound_het,40,1614000,2.5e-05,v4.1,,0.66,,,1.2,,,
+SYN_V010,chr10,10001010,T,G,SYNGENE_C,SYNG53011045,synonymous_variant,unknown,2100,1614000,0.0013,v4.1,,,0.01,,,Benign,,
+SYN_V011,chr11,11001111,A,C,SYNGENE_D,SYNG53011046,missense_variant,de_novo,,,,v4.1,,0.7,,,,,,
+SYN_V012,chr12,12001212,C,T,SYNGENE_K,,missense_variant,unknown,0,1614000,0.0,v4.1,,,,,,,,
