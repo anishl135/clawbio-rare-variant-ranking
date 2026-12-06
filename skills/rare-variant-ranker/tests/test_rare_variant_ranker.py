@@ -164,6 +164,103 @@ def test_nan_inf_af_never_scores_confident_hypothesis(af):
         assert -3.0 <= pts <= 2.0
 
 
+# ── High/medium regressions: LOEUF version, P block, validation, audit ──
+
+
+def test_loeuf_missing_gnomad_version_is_missing():
+    c = {"consequence": "stop_gained", "loeuf": "0.4", "mis_z": "", "gnomad_version": ""}
+    pts, _rule, status, _raw = r.block_g(c, r.WEIGHTS)
+    assert pts == 0.0 and status == "MISSING"
+
+
+def test_loeuf_v2_threshold():
+    c = {"consequence": "stop_gained", "loeuf": "0.4", "mis_z": "", "gnomad_version": "v2.1.1"}
+    assert r.block_g(c, r.WEIGHTS)[0] == 0.0
+    c["loeuf"] = "0.3"
+    assert r.block_g(c, r.WEIGHTS)[0] == 1.0
+
+
+def test_block_c_extra_rules():
+    lof = {"consequence": "frameshift_variant", "loftee": "LC", "spliceai_max": ""}
+    assert r.block_c(lof, r.WEIGHTS)[0] == 1.0
+    lof["loftee"] = ""
+    assert r.block_c(lof, r.WEIGHTS)[0] == 2.0
+    missense = {"consequence": "missense_variant", "loftee": "", "alphamissense": "", "spliceai_max": "0.3"}
+    assert r.block_c(missense, r.WEIGHTS)[0] == 1.0
+
+
+def test_p_block_adds_points_and_ledger_row(ctx):
+    cands, t, moi = ctx
+    vid = cands[0]["variant_id"]
+    p_rows = {vid: {"variant_id": vid, "block": "P", "points": "1.0", "status": "OK", "source": "test"}}
+    res = r.rank(cands, copy.deepcopy(r.WEIGHTS), {}, p_rows, {}, True, "T", "t")
+    s = by_id(res)[vid]
+    assert s["points_P"] == 1.0
+    assert s["total_baseline"] == pytest.approx(
+        s["points_R"] + s["points_C"] + s["points_G"] + s["points_I"] + 1.0
+    )
+    assert any(x["variant_id"] == vid and x["block"] == "P" for x in res["ledger"])
+
+
+def test_empty_candidates_refused():
+    with pytest.raises(ValueError, match="no candidates"):
+        r.rank([], copy.deepcopy(r.WEIGHTS), {}, {}, {}, False, "T", "t")
+
+
+def test_duplicate_variant_id_refused(ctx):
+    cands, t, moi = ctx
+    with pytest.raises(ValueError, match="duplicate"):
+        run([cands[0], cands[0]], t, moi)
+
+
+def test_checksums_cover_the_reproducibility_bundle(tmp_path):
+    assert r.main(["--demo", "--output", str(tmp_path)]) == 0
+    text = (tmp_path / "reproducibility" / "checksums.sha256").read_text()
+    assert "reproducibility/commands.sh" in text
+    assert "reproducibility/environment.yml" in text
+
+
+def test_demo_repro_records_weights_and_p_block(tmp_path):
+    p = tmp_path / "p.csv"
+    p.write_text("variant_id,block,points,status,source\nSYN_V003,P,1.0,OK,test\n")
+    w = tmp_path / "weights.yaml"
+    w.write_text("R:\n  absent: 0.25\n")
+    assert r.main(["--demo", "--enable-block", "P", "--phenotype-evidence", str(p),
+                   "--weights", str(w), "--output", str(tmp_path)]) == 0
+    cmds = (tmp_path / "reproducibility" / "commands.sh").read_text().replace("\\\n", " ")
+    tokens = cmds.split()
+    for flag, value in (("--weights", str(w)), ("--phenotype-evidence", str(p)), ("--enable-block", "P")):
+        assert flag in tokens
+        got = tokens[tokens.index(flag) + 1].strip("\"'")
+        assert got == value or got.endswith(value)
+
+
+def test_scalar_loeuf_threshold_is_refused(tmp_path, capsys):
+    w = tmp_path / "weights.yaml"
+    w.write_text("G:\n  loeuf_threshold: 0.35\n")
+    rc = r.main(["--demo", "--weights", str(w), "--output", str(tmp_path / "out")])
+    assert rc == 2
+    assert "loeuf_threshold" in capsys.readouterr().err
+
+
+def test_wrong_evidence_header_fails_cleanly(tmp_path):
+    bad = tmp_path / "bad.csv"
+    bad.write_text("wrong,other\n1,2\n")
+    with pytest.raises(ValueError, match="variant_id"):
+        r.load_evidence(bad, "T")
+
+
+@given(seed=st.integers(0, 100))
+@settings(deadline=None)
+def test_order_independent_hypothesis(seed, ctx):
+    cands, t, moi = ctx
+    shuffled = cands[:]
+    random.Random(seed).shuffle(shuffled)
+    base = {k: (v["baseline_rank"], v["celltype_rank"]) for k, v in by_id(run(cands, t, moi)).items()}
+    other = {k: (v["baseline_rank"], v["celltype_rank"]) for k, v in by_id(run(shuffled, t, moi)).items()}
+    assert other == base
+
+
 @pytest.mark.demo_snapshot
 def test_demo_output_matches_snapshot(tmp_path):
     assert demo_runner.demo_outputs("rare-variant-ranker", tmp_path, float_digits=6) == snapshot({'report.html': """\
@@ -179,6 +276,7 @@ tr.down td:nth-child(3){color:#c62828;font-weight:bold}table.ev{font-size:12px;m
 # Rare Variant Ranker Report
 
 **Case**: SYNTHETIC_CASE_01 (SYNTHETIC DEMO) | **Candidates**: 12 | **Blocks**: baseline = R + C + G + I; cell-type = baseline + T  \n\
+**Weights**: default WEIGHTS (no --weights file)  \n\
 
 | cell-type rank | baseline rank | delta | variant | gene | R | C | G | I | T | total | evidence |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -576,65 +674,65 @@ The total is an experimental prioritisation score, not a probability of causalit
 }\
 """, 'tables/evidence_ledger.csv': """\
 case_id,variant_id,block,field,raw_value,rule,points,status,source,source_version,query_or_file,retrieved_at
-SYNTHETIC_CASE_01,SYN_V001,R,R,"AC=0, AN=1614000, AF=0.0","absent_in_gnomad (AC=0, AN>0)",2.0,OK,gnomAD,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V001,C,C,"csq=stop_gained, loftee=HC, AM=-, SpliceAI=-","block max of [LoF, LOFTEE HC] -> LoF, LOFTEE HC",3.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V001,G,G,"LOEUF=0.2, misZ=-, gnomAD v4.1",LOEUF<0.6,1.0,OK,gnomAD constraint,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V001,I,I,"inheritance=de_novo, MOI=CONSISTENT",de_novo,2.0,OK,trio genotype + HPO MOI,,candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V001,R,R,"AC=0, AN=1614000, AF=0.0","absent_in_gnomad (AC=0, AN>0)",2.0,OK,gnomAD,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V001,C,C,"csq=stop_gained, loftee=HC, AM=-, SpliceAI=-","block max of [LoF, LOFTEE HC] -> LoF, LOFTEE HC",3.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V001,G,G,"LOEUF=0.2, misZ=-, gnomAD v4.1",LOEUF<0.6,1.0,OK,gnomAD constraint,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V001,I,I,"inheritance=de_novo, MOI=CONSISTENT",de_novo,2.0,OK,trio genotype + HPO MOI,,synthetic_candidates.csv,<TIMESTAMP>
 SYNTHETIC_CASE_01,SYN_V001,T,celltype_specificity_percentile,68.8,percentile>=95:+2; >=80:+1; unrelated&share>=0.5:-1; else 0,0.0,OK,"synthetic_single_cell_type.tsv x celltypes_per_phenotype (inhibitory neuron, excitatory neuron)",synthetic,celltypes_per_phenotype.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V002,R,R,"AC=3, AN=1614000, AF=1.9e-06",AF<1e-4,1.5,OK,gnomAD,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V002,C,C,"csq=missense_variant, loftee=-, AM=0.81, SpliceAI=-",block max of [AlphaMissense 0.810 > 0.564] -> AlphaMissense 0.810 > 0.564,2.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V002,G,G,"LOEUF=-, misZ=2.1, gnomAD v4.1",misZ<=3.09,0.0,OK,gnomAD constraint,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V002,I,I,"inheritance=inherited_het, MOI=INCONSISTENT","inherited_het inconsistent with disease MOI (kept, flagged)",0.0,MOI_INCONSISTENT,trio genotype + HPO MOI,,candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V002,R,R,"AC=3, AN=1614000, AF=1.9e-06",AF<1e-4,1.5,OK,gnomAD,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V002,C,C,"csq=missense_variant, loftee=-, AM=0.81, SpliceAI=-",block max of [AlphaMissense 0.810 > 0.564] -> AlphaMissense 0.810 > 0.564,2.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V002,G,G,"LOEUF=-, misZ=2.1, gnomAD v4.1",misZ<=3.09,0.0,OK,gnomAD constraint,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V002,I,I,"inheritance=inherited_het, MOI=INCONSISTENT","inherited_het inconsistent with disease MOI (kept, flagged)",0.0,MOI_INCONSISTENT,trio genotype + HPO MOI,,synthetic_candidates.csv,<TIMESTAMP>
 SYNTHETIC_CASE_01,SYN_V002,T,celltype_specificity_percentile,0.4,percentile>=95:+2; >=80:+1; unrelated&share>=0.5:-1; else 0,-1.0,CONCENTRATED_UNRELATED,"synthetic_single_cell_type.tsv x celltypes_per_phenotype (inhibitory neuron, excitatory neuron)",synthetic,celltypes_per_phenotype.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V003,R,R,"AC=0, AN=1614000, AF=0.0","absent_in_gnomad (AC=0, AN>0)",2.0,OK,gnomAD,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V003,C,C,"csq=missense_variant, loftee=-, AM=0.72, SpliceAI=-",block max of [AlphaMissense 0.720 > 0.564] -> AlphaMissense 0.720 > 0.564,2.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V003,G,G,"LOEUF=-, misZ=3.5, gnomAD v4.1",misZ>3.09,1.0,OK,gnomAD constraint,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V003,I,I,"inheritance=de_novo, MOI=CONSISTENT",de_novo,2.0,OK,trio genotype + HPO MOI,,candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V003,R,R,"AC=0, AN=1614000, AF=0.0","absent_in_gnomad (AC=0, AN>0)",2.0,OK,gnomAD,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V003,C,C,"csq=missense_variant, loftee=-, AM=0.72, SpliceAI=-",block max of [AlphaMissense 0.720 > 0.564] -> AlphaMissense 0.720 > 0.564,2.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V003,G,G,"LOEUF=-, misZ=3.5, gnomAD v4.1",misZ>3.09,1.0,OK,gnomAD constraint,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V003,I,I,"inheritance=de_novo, MOI=CONSISTENT",de_novo,2.0,OK,trio genotype + HPO MOI,,synthetic_candidates.csv,<TIMESTAMP>
 SYNTHETIC_CASE_01,SYN_V003,T,celltype_specificity_percentile,99.6,percentile>=95:+2; >=80:+1; unrelated&share>=0.5:-1; else 0,2.0,OK,"synthetic_single_cell_type.tsv x celltypes_per_phenotype (inhibitory neuron, excitatory neuron)",synthetic,celltypes_per_phenotype.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V004,R,R,"AC=1, AN=1614000, AF=6.2e-07",AF<1e-4,1.5,OK,gnomAD,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V004,C,C,"csq=missense_variant, loftee=-, AM=0.61, SpliceAI=-",block max of [AlphaMissense 0.610 > 0.564] -> AlphaMissense 0.610 > 0.564,2.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V004,G,G,"LOEUF=-, misZ=1.0, gnomAD v4.1",misZ<=3.09,0.0,OK,gnomAD constraint,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V004,I,I,"inheritance=de_novo, MOI=CONSISTENT",de_novo,2.0,OK,trio genotype + HPO MOI,,candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V004,R,R,"AC=1, AN=1614000, AF=6.2e-07",AF<1e-4,1.5,OK,gnomAD,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V004,C,C,"csq=missense_variant, loftee=-, AM=0.61, SpliceAI=-",block max of [AlphaMissense 0.610 > 0.564] -> AlphaMissense 0.610 > 0.564,2.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V004,G,G,"LOEUF=-, misZ=1.0, gnomAD v4.1",misZ<=3.09,0.0,OK,gnomAD constraint,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V004,I,I,"inheritance=de_novo, MOI=CONSISTENT",de_novo,2.0,OK,trio genotype + HPO MOI,,synthetic_candidates.csv,<TIMESTAMP>
 SYNTHETIC_CASE_01,SYN_V004,T,celltype_specificity_percentile,6.5,percentile>=95:+2; >=80:+1; unrelated&share>=0.5:-1; else 0,-1.0,CONCENTRATED_UNRELATED,"synthetic_single_cell_type.tsv x celltypes_per_phenotype (inhibitory neuron, excitatory neuron)",synthetic,celltypes_per_phenotype.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V005,R,R,"AC=12, AN=1614000, AF=7.4e-06",AF<1e-4,1.5,OK,gnomAD,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V005,C,C,"csq=missense_variant, loftee=-, AM=0.45, SpliceAI=-",block max of [AlphaMissense 0.450 ambiguous] -> AlphaMissense 0.450 ambiguous,1.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V005,G,G,"LOEUF=-, misZ=0.5, gnomAD v4.1",misZ<=3.09,0.0,OK,gnomAD constraint,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V005,I,I,"inheritance=inherited_het, MOI=INCONSISTENT","inherited_het inconsistent with disease MOI (kept, flagged)",0.0,MOI_INCONSISTENT,trio genotype + HPO MOI,,candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V005,R,R,"AC=12, AN=1614000, AF=7.4e-06",AF<1e-4,1.5,OK,gnomAD,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V005,C,C,"csq=missense_variant, loftee=-, AM=0.45, SpliceAI=-",block max of [AlphaMissense 0.450 ambiguous] -> AlphaMissense 0.450 ambiguous,1.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V005,G,G,"LOEUF=-, misZ=0.5, gnomAD v4.1",misZ<=3.09,0.0,OK,gnomAD constraint,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V005,I,I,"inheritance=inherited_het, MOI=INCONSISTENT","inherited_het inconsistent with disease MOI (kept, flagged)",0.0,MOI_INCONSISTENT,trio genotype + HPO MOI,,synthetic_candidates.csv,<TIMESTAMP>
 SYNTHETIC_CASE_01,SYN_V005,T,celltype_specificity_percentile,2.7,percentile>=95:+2; >=80:+1; unrelated&share>=0.5:-1; else 0,0.0,OK,"synthetic_single_cell_type.tsv x celltypes_per_phenotype (inhibitory neuron, excitatory neuron)",synthetic,celltypes_per_phenotype.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V006,R,R,"AC=0, AN=1614000, AF=0.0","absent_in_gnomad (AC=0, AN>0)",2.0,OK,gnomAD,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V006,C,C,"csq=frameshift_variant, loftee=HC, AM=-, SpliceAI=-","block max of [LoF, LOFTEE HC] -> LoF, LOFTEE HC",3.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V006,G,G,"LOEUF=0.3, misZ=-, gnomAD v4.1",LOEUF<0.6,1.0,OK,gnomAD constraint,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V006,I,I,"inheritance=inherited_het, MOI=CONSISTENT",inherited_het,0.0,OK,trio genotype + HPO MOI,,candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V006,R,R,"AC=0, AN=1614000, AF=0.0","absent_in_gnomad (AC=0, AN>0)",2.0,OK,gnomAD,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V006,C,C,"csq=frameshift_variant, loftee=HC, AM=-, SpliceAI=-","block max of [LoF, LOFTEE HC] -> LoF, LOFTEE HC",3.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V006,G,G,"LOEUF=0.3, misZ=-, gnomAD v4.1",LOEUF<0.6,1.0,OK,gnomAD constraint,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V006,I,I,"inheritance=inherited_het, MOI=CONSISTENT",inherited_het,0.0,OK,trio genotype + HPO MOI,,synthetic_candidates.csv,<TIMESTAMP>
 SYNTHETIC_CASE_01,SYN_V006,T,celltype_specificity_percentile,1.1,percentile>=95:+2; >=80:+1; unrelated&share>=0.5:-1; else 0,-1.0,CONCENTRATED_UNRELATED,"synthetic_single_cell_type.tsv x celltypes_per_phenotype (inhibitory neuron, excitatory neuron)",synthetic,celltypes_per_phenotype.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V007,R,R,"AC=0, AN=1614000, AF=0.0","absent_in_gnomad (AC=0, AN>0)",2.0,OK,gnomAD,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V007,C,C,"csq=intron_variant, loftee=-, AM=-, SpliceAI=0.62",block max of [SpliceAI 0.62 >= 0.5] -> SpliceAI 0.62 >= 0.5,2.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V007,G,G,"LOEUF=-, misZ=-, gnomAD v4.1",not applicable to this consequence,0.0,NOT_APPLICABLE,gnomAD constraint,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V007,I,I,"inheritance=de_novo, MOI=CONSISTENT",de_novo,2.0,OK,trio genotype + HPO MOI,,candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V007,R,R,"AC=0, AN=1614000, AF=0.0","absent_in_gnomad (AC=0, AN>0)",2.0,OK,gnomAD,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V007,C,C,"csq=intron_variant, loftee=-, AM=-, SpliceAI=0.62",block max of [SpliceAI 0.62 >= 0.5] -> SpliceAI 0.62 >= 0.5,2.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V007,G,G,"LOEUF=-, misZ=-, gnomAD v4.1",not applicable to this consequence,0.0,NOT_APPLICABLE,gnomAD constraint,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V007,I,I,"inheritance=de_novo, MOI=CONSISTENT",de_novo,2.0,OK,trio genotype + HPO MOI,,synthetic_candidates.csv,<TIMESTAMP>
 SYNTHETIC_CASE_01,SYN_V007,T,celltype_specificity_percentile,98.1,percentile>=95:+2; >=80:+1; unrelated&share>=0.5:-1; else 0,2.0,OK,"synthetic_single_cell_type.tsv x celltypes_per_phenotype (inhibitory neuron, excitatory neuron)",synthetic,celltypes_per_phenotype.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V008,R,R,"AC=2, AN=1614000, AF=1.2e-06",AF<1e-4,1.5,OK,gnomAD,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V008,C,C,"csq=missense_variant, loftee=-, AM=0.58, SpliceAI=-",block max of [AlphaMissense 0.580 > 0.564] -> AlphaMissense 0.580 > 0.564,2.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V008,G,G,"LOEUF=-, misZ=3.2, gnomAD v4.1",misZ>3.09,1.0,OK,gnomAD constraint,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V008,I,I,"inheritance=de_novo, MOI=CONSISTENT",de_novo,2.0,OK,trio genotype + HPO MOI,,candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V008,R,R,"AC=2, AN=1614000, AF=1.2e-06",AF<1e-4,1.5,OK,gnomAD,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V008,C,C,"csq=missense_variant, loftee=-, AM=0.58, SpliceAI=-",block max of [AlphaMissense 0.580 > 0.564] -> AlphaMissense 0.580 > 0.564,2.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V008,G,G,"LOEUF=-, misZ=3.2, gnomAD v4.1",misZ>3.09,1.0,OK,gnomAD constraint,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V008,I,I,"inheritance=de_novo, MOI=CONSISTENT",de_novo,2.0,OK,trio genotype + HPO MOI,,synthetic_candidates.csv,<TIMESTAMP>
 SYNTHETIC_CASE_01,SYN_V008,T,celltype_specificity_percentile,2.7,percentile>=95:+2; >=80:+1; unrelated&share>=0.5:-1; else 0,-1.0,CONCENTRATED_UNRELATED,"synthetic_single_cell_type.tsv x celltypes_per_phenotype (inhibitory neuron, excitatory neuron)",synthetic,celltypes_per_phenotype.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V009,R,R,"AC=40, AN=1614000, AF=2.5e-05",AF<1e-4,1.5,OK,gnomAD,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V009,C,C,"csq=missense_variant, loftee=-, AM=0.66, SpliceAI=-",block max of [AlphaMissense 0.660 > 0.564] -> AlphaMissense 0.660 > 0.564,2.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V009,G,G,"LOEUF=-, misZ=1.2, gnomAD v4.1",misZ<=3.09,0.0,OK,gnomAD constraint,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V009,I,I,"inheritance=compound_het, MOI=CONSISTENT",compound_het,2.0,OK,trio genotype + HPO MOI,,candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V009,R,R,"AC=40, AN=1614000, AF=2.5e-05",AF<1e-4,1.5,OK,gnomAD,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V009,C,C,"csq=missense_variant, loftee=-, AM=0.66, SpliceAI=-",block max of [AlphaMissense 0.660 > 0.564] -> AlphaMissense 0.660 > 0.564,2.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V009,G,G,"LOEUF=-, misZ=1.2, gnomAD v4.1",misZ<=3.09,0.0,OK,gnomAD constraint,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V009,I,I,"inheritance=compound_het, MOI=CONSISTENT",compound_het,2.0,OK,trio genotype + HPO MOI,,synthetic_candidates.csv,<TIMESTAMP>
 SYNTHETIC_CASE_01,SYN_V009,T,celltype_specificity_percentile,2.7,percentile>=95:+2; >=80:+1; unrelated&share>=0.5:-1; else 0,-1.0,CONCENTRATED_UNRELATED,"synthetic_single_cell_type.tsv x celltypes_per_phenotype (inhibitory neuron, excitatory neuron)",synthetic,celltypes_per_phenotype.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V010,R,R,"AC=2100, AN=1614000, AF=0.0013",AF<1e-2,0.0,OK,gnomAD,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V010,C,C,"csq=synonymous_variant, loftee=-, AM=-, SpliceAI=0.01",block max of [SpliceAI 0.01 < 0.2] -> SpliceAI 0.01 < 0.2,0.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V010,G,G,"LOEUF=-, misZ=-, gnomAD v4.1",not applicable to this consequence,0.0,NOT_APPLICABLE,gnomAD constraint,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V010,I,I,"inheritance=unknown, MOI=UNKNOWN",inheritance unknown,0.0,MISSING,trio genotype + HPO MOI,,candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V010,R,R,"AC=2100, AN=1614000, AF=0.0013",AF<1e-2,0.0,OK,gnomAD,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V010,C,C,"csq=synonymous_variant, loftee=-, AM=-, SpliceAI=0.01",block max of [SpliceAI 0.01 < 0.2] -> SpliceAI 0.01 < 0.2,0.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V010,G,G,"LOEUF=-, misZ=-, gnomAD v4.1",not applicable to this consequence,0.0,NOT_APPLICABLE,gnomAD constraint,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V010,I,I,"inheritance=unknown, MOI=UNKNOWN",inheritance unknown,0.0,MISSING,trio genotype + HPO MOI,,synthetic_candidates.csv,<TIMESTAMP>
 SYNTHETIC_CASE_01,SYN_V010,T,celltype_specificity_percentile,0.4,percentile>=95:+2; >=80:+1; unrelated&share>=0.5:-1; else 0,-1.0,CONCENTRATED_UNRELATED,"synthetic_single_cell_type.tsv x celltypes_per_phenotype (inhibitory neuron, excitatory neuron)",synthetic,celltypes_per_phenotype.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V011,R,R,"AC=, AN=, AF=",AF missing (not treated as rare),0.0,MISSING,gnomAD,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V011,C,C,"csq=missense_variant, loftee=-, AM=0.7, SpliceAI=-",block max of [AlphaMissense 0.700 > 0.564] -> AlphaMissense 0.700 > 0.564,2.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V011,G,G,"LOEUF=-, misZ=-, gnomAD v4.1",missense Z missing,0.0,MISSING,gnomAD constraint,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V011,I,I,"inheritance=de_novo, MOI=UNKNOWN",de_novo,2.0,OK,trio genotype + HPO MOI,,candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V011,R,R,"AC=, AN=, AF=",AF missing (not treated as rare),0.0,MISSING,gnomAD,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V011,C,C,"csq=missense_variant, loftee=-, AM=0.7, SpliceAI=-",block max of [AlphaMissense 0.700 > 0.564] -> AlphaMissense 0.700 > 0.564,2.0,OK,VEP/LOFTEE/AlphaMissense/SpliceAI,,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V011,G,G,"LOEUF=-, misZ=-, gnomAD v4.1",missense Z missing,0.0,MISSING,gnomAD constraint,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V011,I,I,"inheritance=de_novo, MOI=UNKNOWN",de_novo,2.0,OK,trio genotype + HPO MOI,,synthetic_candidates.csv,<TIMESTAMP>
 SYNTHETIC_CASE_01,SYN_V011,T,celltype_specificity_percentile,98.8,percentile>=95:+2; >=80:+1; unrelated&share>=0.5:-1; else 0,2.0,OK,"synthetic_single_cell_type.tsv x celltypes_per_phenotype (inhibitory neuron, excitatory neuron)",synthetic,celltypes_per_phenotype.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V012,R,R,"AC=0, AN=1614000, AF=0.0","absent_in_gnomad (AC=0, AN>0)",2.0,OK,gnomAD,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V012,C,C,"csq=missense_variant, loftee=-, AM=-, SpliceAI=-",missense without AlphaMissense score,0.0,MISSING,VEP/LOFTEE/AlphaMissense/SpliceAI,,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V012,G,G,"LOEUF=-, misZ=-, gnomAD v4.1",missense Z missing,0.0,MISSING,gnomAD constraint,v4.1,candidates.csv,<TIMESTAMP>
-SYNTHETIC_CASE_01,SYN_V012,I,I,"inheritance=unknown, MOI=UNKNOWN",inheritance unknown,0.0,MISSING,trio genotype + HPO MOI,,candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V012,R,R,"AC=0, AN=1614000, AF=0.0","absent_in_gnomad (AC=0, AN>0)",2.0,OK,gnomAD,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V012,C,C,"csq=missense_variant, loftee=-, AM=-, SpliceAI=-",missense without AlphaMissense score,0.0,MISSING,VEP/LOFTEE/AlphaMissense/SpliceAI,,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V012,G,G,"LOEUF=-, misZ=-, gnomAD v4.1",missense Z missing,0.0,MISSING,gnomAD constraint,v4.1,synthetic_candidates.csv,<TIMESTAMP>
+SYNTHETIC_CASE_01,SYN_V012,I,I,"inheritance=unknown, MOI=UNKNOWN",inheritance unknown,0.0,MISSING,trio genotype + HPO MOI,,synthetic_candidates.csv,<TIMESTAMP>
 SYNTHETIC_CASE_01,SYN_V012,T,celltype_specificity_percentile,,percentile>=95:+2; >=80:+1; unrelated&share>=0.5:-1; else 0,0.0,GENE_NOT_IN_ATLAS,"synthetic_single_cell_type.tsv x celltypes_per_phenotype (inhibitory neuron, excitatory neuron)",synthetic,celltypes_per_phenotype.csv,<TIMESTAMP>
 """, 'tables/ranked_variants.csv': """\
 celltype_rank,baseline_rank,delta_rank,variant_id,gene_symbol,chrom,pos,ref,alt,consequence,inheritance,points_R,points_C,points_G,points_I,points_T,total_baseline,total_celltype,status_T,evidence,missing_blocks,clinvar_display_only

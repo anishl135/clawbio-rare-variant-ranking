@@ -33,6 +33,7 @@ SKILL_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SKILL_DIR.parent.parent
 SKILLS = SKILL_DIR.parent
 EXAMPLES = SKILL_DIR / "examples"
+CASE_BOOTSTRAP = 2000
 
 try:
     from clawbio.common.report import DISCLAIMER, skill_version
@@ -147,6 +148,12 @@ class Bench:
         self.matcher = _load("hpo-gene-phenotype-matcher", "hpo_gene_phenotype_matcher")
         self.weighter = _load("celltype-variant-weighter", "celltype_variant_weighter")
         self.ranker = _load("rare-variant-ranker", "rare_variant_ranker")
+        self.pipeline_versions = {
+            "hpo-celltype-mapper": self.mapper._version(),
+            "hpo-gene-phenotype-matcher": self.matcher._version(),
+            "celltype-variant-weighter": self.weighter._version(),
+            "rare-variant-ranker": self.ranker._version(),
+        }
         obo = hpo_dir / "hp.obo"
         self.names, parents, self.replaced, self.hpo_version = self.mapper.parse_obo_mapper(obo)
         self.anc = self.mapper.Anc(parents)
@@ -178,6 +185,11 @@ class Bench:
                 sets[t].add(gene)
         return sets
 
+    def p_population(self, terms: list[str], masked: set[str] = frozenset()) -> list[float]:
+        """Genome-wide P null, excluding masked genes (leave-causal-gene-out)."""
+        return [self.sim.gene_score(terms, g, set())[0]
+                for g in sorted(self.mann.gene_diseases) if g not in masked]
+
     def run_case(self, case: dict, n_decoys: int) -> dict:
         terms = self.proband_terms(case["hpo_observed"].split(";"))
         causal = case["causal_gene"]
@@ -196,13 +208,14 @@ class Bench:
                 celltypes[r["hpo_id"]].append(r["cell_type"])
         wres = self.weighter.weigh(cands, celltypes, {}, self.watlas, dict(self.weighter.DEFAULTS), case["case_id"], "", "")
         t_rows = {e["variant_id"]: e for e in wres["evidence"]}
-        # block P (normal and novel-gene mode)
-        population = [self.sim.gene_score(terms, g, set())[0] for g in sorted(self.mann.gene_diseases)]
+        # block P (normal and novel-gene mode; the novel null excludes the causal gene)
+        population = self.p_population(terms)
+        population_novel = self.p_population(terms, {causal})
         p_rows, p_rows_novel = {}, {}
         for c in cands:
-            for masked, store in ((set(), p_rows), ({causal}, p_rows_novel)):
+            for masked, store, pop in ((set(), p_rows, population), ({causal}, p_rows_novel, population_novel)):
                 score, best = self.sim.gene_score(terms, c["gene_symbol"], masked)
-                pts = self.matcher.points_for(self.matcher.percentile(score, population)) if best else 0.0
+                pts = self.matcher.points_for(self.matcher.percentile(score, pop)) if best else 0.0
                 store[c["variant_id"]] = {"variant_id": c["variant_id"], "block": "P", "points": str(pts), "status": "OK"}
         W = json.loads(json.dumps(self.ranker.WEIGHTS))
         arms = {
@@ -227,7 +240,8 @@ class Bench:
         return out
 
 
-def summarise(rows: list[dict], arms: list[str], comparisons: list[tuple[str, str]], seed: int) -> dict:
+def summarise(rows: list[dict], arms: list[str], comparisons: list[tuple[str, str]], seed: int,
+              case_boot: int = CASE_BOOTSTRAP) -> dict:
     from scipy.stats import wilcoxon
     summary = {}
     for arm in arms:
@@ -245,7 +259,7 @@ def summarise(rows: list[dict], arms: list[str], comparisons: list[tuple[str, st
         except ValueError:
             p = 1.0
         boots = []
-        for _ in range(2000):
+        for _ in range(case_boot):
             idx = rng.integers(0, len(rows), len(rows))
             boots.append(float(((b[idx] <= 10).mean() - (a[idx] <= 10).mean())))
         comp[f"{new}_vs_{old}"] = {"improved": int((diff > 0).sum()), "worse": int((diff < 0).sum()),
@@ -297,9 +311,10 @@ def write_outputs(out: Path, rows: list[dict], summ: dict, corr: dict, meta: dic
              "causal_T_percentile"]
             + [f"rank_{a}" for a in arms]
             + [f"tie_group_{a}" for a in arms]
-            + ["reason_B_vs_A"])
+            + ["reason_B_vs_A", "reason_D_vs_C", "reason_D_novel_vs_C_novel"])
     for r in rows:
-        r["reason_B_vs_A"] = reason(r, "B", "A")
+        for new, old in (("B", "A"), ("D", "C"), ("D_novel", "C_novel")):
+            r[f"reason_{new}_vs_{old}"] = reason(r, new, old)
     files = [tables / "per_case_ranks.csv", tables / "summary_metrics.csv", tables / "block_correlation.csv"]
     with files[0].open("w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")
@@ -326,12 +341,16 @@ def write_outputs(out: Path, rows: list[dict], summ: dict, corr: dict, meta: dic
     for r in result["cases"]:
         r.pop("block_scores", None)
     (out / "result.json").write_text(json.dumps(result, indent=2, default=str), encoding="utf-8")
+    skipped = meta.get("skipped_causal_gene_not_in_atlas") or []
     lines = ["# Ranker Benchmark Report", "",
              f"**Cases**: {len(rows)}{' (SYNTHETIC DEMO)' if demo else ''} | **Decoys/case**: {meta['n_decoys']} | "
              f"**Seed**: {meta['seed']} | **Manifest sha256**: `{meta['manifest_sha256'][:16]}...`  ",
              f"**Design**: variant-level evidence (R, C, G, I) is synthetic and identically distributed for causal and decoy "
              f"candidates, so differences between arms measure gene-level context only. Cell types are mapped "
-             f"leave-causal-gene-out. Tie policy: {meta['tie_policy']}.  ", "",
+             f"leave-causal-gene-out. Tie policy: {meta['tie_policy']}.  "]
+    if skipped:
+        lines.append(f"**Skipped (causal gene not in atlas)**: {', '.join(skipped)}  ")
+    lines += ["",
              "| arm | top-1 | top-5 | top-10 | MRR | median rank |", "|---|---|---|---|---|---|"]
     for a, s in summ["arms"].items():
         lines.append(f"| {a} | {s['top1']}/{s['n']} | {s['top5']}/{s['n']} | {s['top10']}/{s['n']} | {s['mrr']} | {s['median_rank']:g} |")
@@ -343,6 +362,7 @@ def write_outputs(out: Path, rows: list[dict], summ: dict, corr: dict, meta: dic
     lines += ["", "## Cases where cell-type context did not help (B vs A)", ""]
     bad = [r for r in rows if r["reason_B_vs_A"] != "improved"]
     lines += [f"- {r['case_id']} ({r['causal_gene']}): rank {r['rank_A']} -> {r['rank_B']}; {r['reason_B_vs_A']}" for r in bad] or ["- none"]
+    lines += ["", "Per-case reasons for D vs C and D_novel vs C_novel are in `tables/per_case_ranks.csv`."]
     lines += ["", "## Block correlation (Spearman, all candidates)", "",
               ", ".join(f"{k}: {v}" for k, v in corr.items() if v is not None), "",
               "## Limitations", "",
@@ -354,7 +374,7 @@ def write_outputs(out: Path, rows: list[dict], summ: dict, corr: dict, meta: dic
     files += [out / "result.json", out / "report.md"]
     (out / "reproducibility").mkdir(exist_ok=True)
     if write_portable_commands_sh is not None:
-        write_portable_commands_sh(
+        commands = write_portable_commands_sh(
             out,
             ReproCommand(
                 script_path=Path("skills/ranker-benchmark/ranker_benchmark.py"),
@@ -363,8 +383,8 @@ def write_outputs(out: Path, rows: list[dict], summ: dict, corr: dict, meta: dic
             ),
             repo_root=REPO_ROOT,
         )
-        write_environment_yml(out, "clawbio-ranker-benchmark", ["numpy>=1.26", "scipy>=1.11", "matplotlib>=3.8"])
-        write_checksums(files, out, anchor=out)
+        environment = write_environment_yml(out, "clawbio-ranker-benchmark", ["numpy>=1.26", "scipy>=1.11", "matplotlib>=3.8"])
+        write_checksums([*files, commands, environment], out, anchor=out)
 
 
 def _figures(figs: Path, rows: list[dict], summ: dict, corr: dict) -> list[Path]:
@@ -464,13 +484,18 @@ def main(argv: list[str] | None = None) -> int:
             rows.append(None)
             continue
         rows.append(bench.run_case(case, a.decoys))
-    skipped = [c["case_id"] for c, r in zip(cases, rows) if r is None]
+    skipped = [f"{c['case_id']} ({c['causal_gene']})" for c, row in zip(cases, rows) if row is None]
     rows = [r for r in rows if r is not None]
+    if not rows:
+        print(f"ranker-benchmark: no evaluable cases ({len(skipped)} skipped: {', '.join(skipped)})", file=sys.stderr)
+        return 2
     arms = ["A", "B", "C", "D", "C_novel", "D_novel"]
     summ = summarise(rows, arms, [("B", "A"), ("D", "C"), ("D_novel", "C_novel")], a.seed)
     corr = block_correlation(rows)
     meta = {"manifest": a.input.name, "manifest_sha256": manifest_sha, "n_decoys": a.decoys, "seed": a.seed,
-            "n_boot": a.n_boot, "hpo_version": bench.hpo_version, "atlas": bench.atlas_label,
+            "n_boot": a.n_boot, "case_bootstrap": CASE_BOOTSTRAP, "hpo_version": bench.hpo_version,
+            "atlas": bench.atlas_label, "pipeline_skill_versions": bench.pipeline_versions,
+            "weights_sha256": hashlib.sha256(json.dumps(bench.ranker.WEIGHTS, sort_keys=True).encode()).hexdigest(),
             "tie_policy": "mid_rank_over_exact_score_ties (shuffled candidate IDs)",
             "reference_provenance": {
                 "manifest": _file_prov(a.input),
@@ -483,7 +508,8 @@ def main(argv: list[str] | None = None) -> int:
             "skipped_causal_gene_not_in_atlas": skipped}
     if ReproPath is not None:
         if a.demo:
-            repro_args = ["--demo", "--output", ReproPath(a.output, anchor="output_dir")]
+            repro_args = ["--demo", "--output", ReproPath(a.output, anchor="output_dir"),
+                          "--decoys", str(a.decoys), "--n-boot", str(a.n_boot), "--seed", str(a.seed)]
         else:
             repro_args = ["--input", ReproPath(a.input, anchor="auto"),
                           "--hpo-dir", ReproPath(a.hpo_dir, anchor="auto"),

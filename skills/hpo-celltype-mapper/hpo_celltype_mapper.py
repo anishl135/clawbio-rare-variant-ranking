@@ -130,13 +130,35 @@ def load_proband_terms(path: Path, names: dict, replaced: dict, anc: Anc) -> lis
             if line:
                 raw.append((line.lstrip("!").strip(), "excluded" if line.startswith("!") else "observed", ""))
     out = set()
-    for tid, status, _cat in raw:
+    for tid, status, cat in raw:
         if status != "observed" or not HPO_ID.match(tid):
             continue
         tid = replaced.get(tid, tid)
-        if tid in names and ROOT_PHENOTYPE in anc(tid):
-            out.add(tid)
+        if tid not in names:
+            continue
+        if cat:
+            if cat != "phenotypic_abnormality":
+                continue
+        elif ROOT_PHENOTYPE not in anc(tid):
+            continue
+        out.add(tid)
     return sorted(out)
+
+
+def term_table_versions(path: Path) -> set[str]:
+    """Return the HPO release versions recorded by hpo-term-reader, if present."""
+    if path.suffix.lower() != ".csv":
+        return set()
+    versions: set[str] = set()
+    with path.open(encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        if not reader.fieldnames or "source_version" not in reader.fieldnames:
+            return set()
+        for row in reader:
+            value = (row.get("source_version") or "").strip()
+            if value:
+                versions.add(value)
+    return versions
 
 
 # --------------------------------------------------------------------- atlas
@@ -237,17 +259,32 @@ def enrichment(atlas: Atlas, gene_idx: np.ndarray, rng: np.random.Generator, n_b
 def term_gene_sets(g2p: Path, terms: list[str], anc: Anc, replaced: dict) -> dict[str, set[str]]:
     want = set(terms)
     sets: dict[str, set[str]] = {t: set() for t in terms}
+    n_rows = 0
     with g2p.open(encoding="utf-8") as fh:
-        for row in csv.DictReader((r for r in fh if not r.startswith("#")), delimiter="\t"):
-            hid = replaced.get(row["hpo_id"].strip(), row["hpo_id"].strip())
-            hits = anc(hid) & want
-            for t in hits:
-                sets[t].add(row["gene_symbol"].strip())
+        reader = csv.DictReader((r for r in fh if not r.startswith("#")), delimiter="\t")
+        fields = set(reader.fieldnames or [])
+        missing = {"hpo_id", "gene_symbol"} - fields
+        if missing:
+            raise ValueError(
+                f"{g2p.name} is not a genes_to_phenotype table (missing {', '.join(sorted(missing))})"
+            )
+        for row in reader:
+            hid = (row.get("hpo_id") or "").strip()
+            sym = (row.get("gene_symbol") or "").strip()
+            if not hid or not sym:
+                continue
+            n_rows += 1
+            hid = replaced.get(hid, hid)
+            for t in anc(hid) & want:
+                sets[t].add(sym)
+    if n_rows == 0:
+        raise ValueError(f"{g2p.name} has no gene-to-HPO annotations")
     return sets
 
 
 def run_mode_b(terms: list[str], names: dict, gene_sets: dict[str, set[str]], atlas: Atlas, exclude: set[str],
                fdr: float, min_genes: int, n_boot: int, boot_max: int, seed: int, cl_map: dict[str, str]) -> tuple[list[dict], list[dict], dict]:
+    terms = sorted(terms)
     rng = np.random.default_rng(seed)
     tests: list[dict] = []
     status_rows: list[dict] = []
@@ -285,7 +322,18 @@ def _status_row(t: str, names: dict, status: str, n: int, atlas: str, excl: str)
 
 
 # --------------------------------------------------------------------- Mode A
+def _probability(value, field: str, term: str) -> float:
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"association table row for {term} has no numeric {field}") from None
+    if not math.isfinite(x) or not 0.0 <= x <= 1.0:
+        raise ValueError(f"association table row for {term} has invalid {field}={value!r}")
+    return x
+
+
 def run_mode_a(terms: list[str], names: dict, table: Path, fdr: float, cl_map: dict) -> tuple[list[dict], list[dict]]:
+    terms = sorted(terms)
     delim = "\t" if table.suffix.lower() in {".tsv", ".txt"} else ","
     tests, status_rows = [], []
     with table.open(encoding="utf-8") as fh:
@@ -296,8 +344,8 @@ def run_mode_a(terms: list[str], names: dict, table: Path, fdr: float, cl_map: d
         if t not in terms:
             continue
         present.add(t)
-        q = float(r.get("q_value") or r.get("q") or "nan")
-        p = float(r.get("p_value") or r.get("p") or "nan")
+        q = _probability(r.get("q_value") or r.get("q"), "q_value", t)
+        p = _probability(r.get("p_value") or r.get("p"), "p_value", t)
         ct = (r.get("cell_type") or r.get("CellType") or "").strip()
         tests.append({"hpo_id": t, "hpo_label": names.get(t, r.get("hpo_name", "")), "cell_type": ct,
                       "cl_id": r.get("cl_id") or cl_map.get(ct, "UNMAPPED"), "atlas": r.get("atlas") or r.get("ctd") or table.name,
@@ -369,7 +417,7 @@ def write_outputs(out: Path, tests: list[dict], status_rows: list[dict], terms: 
     files += [out / "result.json", out / "report.md"]
     (out / "reproducibility").mkdir(exist_ok=True)
     if write_portable_commands_sh is not None:
-        write_portable_commands_sh(
+        commands = write_portable_commands_sh(
             out,
             ReproCommand(
                 script_path=Path("skills/hpo-celltype-mapper/hpo_celltype_mapper.py"),
@@ -378,8 +426,8 @@ def write_outputs(out: Path, tests: list[dict], status_rows: list[dict], terms: 
             ),
             repo_root=REPO_ROOT,
         )
-        write_environment_yml(out, "clawbio-hpo-celltype-mapper", ["numpy>=1.26", "scipy>=1.11", "matplotlib>=3.8"])
-        write_checksums(files, out, anchor=out)
+        environment = write_environment_yml(out, "clawbio-hpo-celltype-mapper", ["numpy>=1.26", "scipy>=1.11", "matplotlib>=3.8"])
+        write_checksums([*files, commands, environment], out, anchor=out)
 
 
 def _heatmap(path: Path, tests: list[dict], terms: list[str], names: dict) -> None:
@@ -425,6 +473,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--n-boot", type=int, default=10000)
     p.add_argument("--boot-max-genes", type=int, default=200, help="Bootstrap when set size <= this; else normal approx")
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--atlas-version", help="Human Protein Atlas release, e.g. v24 (recorded in result.json)")
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--demo", action="store_true")
     a = p.parse_args(argv)
@@ -433,10 +482,20 @@ def main(argv: list[str] | None = None) -> int:
         a.specificity_source = EXAMPLES / "synthetic_single_cell_type.tsv"
         a.gene_annotations = EXAMPLES / "synthetic_genes_to_phenotype.txt"
         a.min_genes = 3
+        a.atlas_version = a.atlas_version or "synthetic"
     if not a.input or not a.hpo_obo:
         p.error("--input and --hpo-obo are required (or --demo)")
+    if a.association_table and (a.specificity_source or a.gene_annotations):
+        p.error("use either --association-table (Mode A) or --specificity-source/--gene-annotations (Mode B), not both")
+    atlas_version = a.atlas_version or ("synthetic" if a.demo else "unversioned")
     names, parents, replaced, version = parse_obo_mapper(a.hpo_obo)
     anc = Anc(parents)
+    table_versions = term_table_versions(a.input)
+    if table_versions and table_versions != {version}:
+        p.error(
+            f"hpo_terms.csv was produced with HPO release {sorted(table_versions)}, "
+            f"but --hpo-obo is {version!r}; use the same release"
+        )
     terms = load_proband_terms(a.input, names, replaced, anc)
     cl_map = {}
     if a.cl_map:
@@ -444,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
             cl_map = {r[0]: r[1] for r in csv.reader(fh, delimiter="\t") if len(r) >= 2}
     exclude = {g.strip() for g in a.exclude_genes.split(",") if g.strip()}
     meta = {"input": a.input.name, "hpo_version": version, "fdr": a.fdr, "proband_terms": terms,
-            "excluded_genes": sorted(exclude),
+            "excluded_genes": sorted(exclude), "atlas_version": atlas_version,
             "reference_provenance": {
                 "input": _file_prov(a.input),
                 "hpo_obo": _file_prov(a.hpo_obo),
@@ -453,28 +512,43 @@ def main(argv: list[str] | None = None) -> int:
                 "gene_annotations": _file_prov(a.gene_annotations),
                 "cl_map": _file_prov(a.cl_map),
             }}
-    if a.association_table:
-        tests, status_rows = run_mode_a(terms, names, a.association_table, a.fdr, cl_map)
-        meta.update({"mode": "A_published", "atlas": a.association_table.name,
-                     "warning": "leave-gene-out not possible in Mode A" if exclude else ""})
-    else:
-        if not (a.specificity_source and a.gene_annotations):
-            p.error("Mode B needs --specificity-source and --gene-annotations")
-        atlas = Atlas(a.specificity_source, a.min_expr)
-        sets = term_gene_sets(a.gene_annotations, terms, anc, replaced)
-        tests, status_rows, sizes = run_mode_b(terms, names, sets, atlas, exclude, a.fdr, a.min_genes,
-                                               a.n_boot, a.boot_max_genes, a.seed, cl_map)
-        meta.update({"mode": "B_bootstrap", "atlas": atlas.label, "atlas_sha256": atlas.sha256,
-                     "atlas_genes_expressed": len(atlas.genes), "atlas_cell_types": len(atlas.cell_types),
-                     "gene_set_sizes": sizes, "seed": a.seed, "n_boot": a.n_boot, "min_genes": a.min_genes,
-                     "boot_max_genes": a.boot_max_genes})
+    g2p_prov = meta["reference_provenance"].get("gene_annotations") or {}
+    g2p_sha = g2p_prov.get("sha256", "")
+    meta.update({"gene_annotations_sha256": g2p_sha,
+                 "gene_annotations_version": f"sha256:{g2p_sha[:12]}" if g2p_sha else "unknown"})
+    try:
+        if a.association_table:
+            tests, status_rows = run_mode_a(terms, names, a.association_table, a.fdr, cl_map)
+            meta.update({"mode": "A_published", "atlas": a.association_table.name,
+                         "warning": "leave-gene-out not possible in Mode A" if exclude else ""})
+        else:
+            if not (a.specificity_source and a.gene_annotations):
+                p.error("Mode B needs --specificity-source and --gene-annotations")
+            atlas = Atlas(a.specificity_source, a.min_expr)
+            sets = term_gene_sets(a.gene_annotations, terms, anc, replaced)
+            tests, status_rows, sizes = run_mode_b(terms, names, sets, atlas, exclude, a.fdr, a.min_genes,
+                                                   a.n_boot, a.boot_max_genes, a.seed, cl_map)
+            meta.update({"mode": "B_bootstrap", "atlas": atlas.label, "atlas_sha256": atlas.sha256,
+                         "atlas_genes_expressed": len(atlas.genes), "atlas_cell_types": len(atlas.cell_types),
+                         "gene_set_sizes": sizes, "seed": a.seed, "n_boot": a.n_boot, "min_genes": a.min_genes,
+                         "min_expr": a.min_expr, "boot_max_genes": a.boot_max_genes})
+    except (OSError, ValueError) as exc:
+        print(f"hpo-celltype-mapper: {exc}", file=sys.stderr)
+        return 2
     if ReproPath is not None:
         if a.demo:
-            repro_args = ["--demo", "--output", ReproPath(a.output, anchor="output_dir")]
-            if a.n_boot != 10000:
-                repro_args += ["--n-boot", str(a.n_boot)]
+            repro_args = ["--demo", "--output", ReproPath(a.output, anchor="output_dir"),
+                          "--fdr", str(a.fdr), "--min-genes", str(a.min_genes),
+                          "--min-expr", str(a.min_expr), "--n-boot", str(a.n_boot),
+                          "--boot-max-genes", str(a.boot_max_genes), "--seed", str(a.seed),
+                          "--atlas-version", atlas_version]
+            if a.exclude_genes:
+                repro_args += ["--exclude-genes", a.exclude_genes]
+            if a.cl_map:
+                repro_args += ["--cl-map", ReproPath(a.cl_map, anchor="auto")]
         else:
             repro_args = ["--input", ReproPath(a.input, anchor="auto"), "--hpo-obo", ReproPath(a.hpo_obo, anchor="auto"),
+                          "--atlas-version", atlas_version,
                           "--fdr", str(a.fdr), "--min-genes", str(a.min_genes), "--min-expr", str(a.min_expr),
                           "--n-boot", str(a.n_boot), "--boot-max-genes", str(a.boot_max_genes), "--seed", str(a.seed),
                           "--output", ReproPath(a.output, anchor="output_dir")]

@@ -1371,7 +1371,7 @@ SKILLS = {
         "extra_path_flags": {"--hpo-obo", "--association-table", "--specificity-source", "--gene-annotations", "--cl-map"},
         "demo_args": ["--demo"],
         "description": "HPO cell-type mapper (phenotype -> significant cell types, EWCE-style, explicit negatives)",
-        "allowed_extra_flags": {"--hpo-obo", "--association-table", "--specificity-source", "--gene-annotations", "--cl-map", "--exclude-genes", "--fdr", "--min-genes", "--min-expr", "--n-boot", "--boot-max-genes", "--seed"},
+        "allowed_extra_flags": {"--hpo-obo", "--association-table", "--specificity-source", "--gene-annotations", "--cl-map", "--atlas-version", "--exclude-genes", "--fdr", "--min-genes", "--min-expr", "--n-boot", "--boot-max-genes", "--seed"},
         "accepts_genotypes": False,
     },
     "ctweight": {
@@ -1379,7 +1379,7 @@ SKILLS = {
         "extra_path_flags": {"--celltypes", "--hpo-terms", "--specificity-source"},
         "demo_args": ["--demo"],
         "description": "Cell-type variant weighter (gene specificity to phenotype cell types -> block-T evidence)",
-        "allowed_extra_flags": {"--celltypes", "--hpo-terms", "--specificity-source", "--case-id", "--percentile-strong", "--percentile-moderate", "--concentration"},
+        "allowed_extra_flags": {"--celltypes", "--hpo-terms", "--specificity-source", "--case-id", "--atlas-version", "--percentile-strong", "--percentile-moderate", "--concentration"},
         "accepts_genotypes": False,
     },
     "rvrank": {

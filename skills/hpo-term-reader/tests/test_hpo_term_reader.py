@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import random
 import sys
 from pathlib import Path
@@ -103,10 +104,177 @@ def test_demo_end_to_end(tmp_path):
 @given(text=st.text(min_size=0, max_size=25))
 @settings(deadline=None)
 def test_arbitrary_strings_never_accepted_unless_valid_hpo(text, onto, ic_counts):
-    """Property (Hypothesis): malformed/arbitrary strings never enter accepted terms."""
+    """Property (Hypothesis): only regex-valid, ontology-known IDs enter accepted terms."""
     rows, rej = htr.read_terms([(text, "observed")], onto, *ic_counts)
-    if not htr.HPO_ID.match(text):
+    known = text in onto.terms or text in onto.alt_index
+    if not htr.HPO_ID.match(text) or not known:
         assert rows == [] and len(rej) == 1
+    else:
+        assert len(rows) == 1
+
+
+# ── High/medium regressions: alt IDs, duplicates, silent IC loss, audit fields ──
+
+META_OBO = """format-version: 1.2
+data-version: test
+[Term]
+id: HP:0000001
+name: All
+[Term]
+id: HP:0000118
+name: Phenotypic abnormality
+is_a: HP:0000001
+[Term]
+id: HP:0000005
+name: Mode of inheritance
+is_a: HP:0000001
+[Term]
+id: HP:0000006
+name: Autosomal dominant inheritance
+is_a: HP:0000005
+[Term]
+id: HP:9000001
+name: SYNTHETIC phenotype
+is_a: HP:0000118
+"""
+
+G2P_HEADER = "ncbi_gene_id\tgene_symbol\thpo_id\thpo_name\tfrequency\tdisease_id\n"
+
+
+def test_alt_id_is_not_reported_as_an_obsolete_term(tmp_path):
+    obo = tmp_path / "alt.obo"
+    obo.write_text(META_OBO + "[Term]\nid: HP:9000002\nname: CURRENT\nis_a: HP:0000118\nalt_id: HP:9000003\n")
+    onto = htr.parse_obo(obo)
+    rows, rejected = htr.read_terms([("HP:9000003", "observed")], onto, {}, {})
+    assert not rejected
+    row = rows[0]
+    assert row["hpo_id"] == "HP:9000002"
+    assert row["matched_via"] == "alt_id"
+    assert row["is_obsolete"] is False
+    assert row["replaced_by"] == ""
+    assert row["input_id"] == "HP:9000003"
+    assert row["input_ids"] == "HP:9000003"
+
+
+def test_obsolete_and_current_duplicate_is_order_independent(onto, ic_counts):
+    first = htr.read_terms([("HP:9000199", "observed"), ("HP:9000101", "observed")], onto, *ic_counts)[0]
+    second = htr.read_terms([("HP:9000101", "observed"), ("HP:9000199", "observed")], onto, *ic_counts)[0]
+    assert first == second
+    row = first[0]
+    assert row["hpo_id"] == "HP:9000101"
+    assert row["is_obsolete"] is True
+    assert row["replaced_by"] == "HP:9000101"
+    assert row["input_id"] == "HP:9000101"
+    assert row["input_ids"] == "HP:9000101;HP:9000199"
+    assert row["replaced_from"] == "HP:9000199"
+    assert row["matched_via"] == "multiple"
+
+
+def test_observed_and_excluded_conflict_is_flagged(onto, ic_counts):
+    rows, _ = htr.read_terms([("HP:9000101", "observed"), ("HP:9000101", "excluded")], onto, *ic_counts)
+    assert {r["status"] for r in rows} == {"observed", "excluded"}
+    assert all(r["conflict"] == "observed_and_excluded" for r in rows)
+
+
+def test_metadata_terms_get_null_ic(tmp_path):
+    obo = tmp_path / "meta.obo"
+    obo.write_text(META_OBO)
+    g2p = tmp_path / "genes.txt"
+    g2p.write_text(
+        G2P_HEADER
+        + "1\tG1\tHP:0000006\tAutosomal dominant inheritance\t-\tD1\n"
+        + "2\tG2\tHP:9000001\tSYNTHETIC phenotype\t-\tD2\n"
+    )
+    onto = htr.parse_obo(obo)
+    ic, counts = htr.gene_ic(onto, htr.load_gene_annotations(g2p))
+    rows, _ = htr.read_terms([("HP:0000006", "observed")], onto, ic, counts)
+    assert rows[0]["category"] == "inheritance"
+    assert rows[0]["n_annotated_genes"] == 1
+    assert rows[0]["ic"] is None
+
+
+def test_exact_ic_known_answer(tmp_path):
+    """Known answer from the documented Resnik formula: -ln(2/3) for 2 of 3 genes."""
+    obo = tmp_path / "two.obo"
+    obo.write_text(
+        "format-version: 1.2\n"
+        "data-version: test\n"
+        "[Term]\nid: HP:0000001\nname: All\n"
+        "[Term]\nid: HP:0000118\nname: Phenotypic abnormality\nis_a: HP:0000001\n"
+        "[Term]\nid: HP:9000001\nname: SYNTHETIC phenotype\nis_a: HP:0000118\n"
+    )
+    g2p = tmp_path / "genes.txt"
+    g2p.write_text(
+        G2P_HEADER
+        + "1\tG1\tHP:9000001\tSYNTHETIC phenotype\t-\tD1\n"
+        + "2\tG2\tHP:9000001\tSYNTHETIC phenotype\t-\tD2\n"
+        + "3\tG3\tHP:0000118\tPhenotypic abnormality\t-\tD3\n"
+    )
+    ic, counts = htr.gene_ic(htr.parse_obo(obo), htr.load_gene_annotations(g2p))
+    assert counts["HP:0000118"] == 3
+    assert counts["HP:9000001"] == 2
+    assert ic["HP:9000001"] == pytest.approx(math.log(3 / 2))
+
+
+def test_invalid_annotation_header_fails_cleanly(tmp_path, capsys):
+    bad = tmp_path / "bad.txt"
+    bad.write_text("gene\tterm\nG1\tHP:9000101\n")
+    terms = tmp_path / "terms.txt"
+    terms.write_text("HP:9000101\n")
+    rc = htr.main([
+        "--input", str(terms), "--hpo-obo", str(EX / "synthetic_hp.obo"),
+        "--gene-annotations", str(bad), "--output", str(tmp_path / "out"),
+    ])
+    assert rc == 2
+    assert "hpo_id" in capsys.readouterr().err
+
+
+def test_no_phenotype_annotations_fails_cleanly(tmp_path, capsys):
+    obo = tmp_path / "meta.obo"
+    obo.write_text(META_OBO)
+    g2p = tmp_path / "genes.txt"
+    g2p.write_text(G2P_HEADER + "1\tG1\tHP:0000006\tAutosomal dominant inheritance\t-\tD1\n")
+    terms = tmp_path / "terms.txt"
+    terms.write_text("HP:0000006\n")
+    rc = htr.main([
+        "--input", str(terms), "--hpo-obo", str(obo),
+        "--gene-annotations", str(g2p), "--output", str(tmp_path / "out"),
+    ])
+    assert rc == 2
+    assert "HP:0000118" in capsys.readouterr().err
+
+
+def test_phenopacket_input_parses_excluded(tmp_path):
+    packet = tmp_path / "case.json"
+    packet.write_text(json.dumps({"phenotypicFeatures": [
+        {"type": {"id": "HP:9000101"}, "excluded": False},
+        {"type": {"id": "HP:9000201"}, "excluded": True},
+    ]}))
+    assert htr.parse_input(packet) == [("HP:9000101", "observed"), ("HP:9000201", "excluded")]
+
+
+def test_csv_input_parses_status(tmp_path):
+    table = tmp_path / "terms.csv"
+    table.write_text("hpo_id,status\nHP:9000101,observed\nHP:9000201,excluded\n")
+    assert htr.parse_input(table) == [("HP:9000101", "observed"), ("HP:9000201", "excluded")]
+
+
+def test_checksums_cover_the_reproducibility_bundle(tmp_path):
+    assert htr.main(["--demo", "--output", str(tmp_path)]) == 0
+    text = (tmp_path / "reproducibility" / "checksums.sha256").read_text()
+    assert "reproducibility/commands.sh" in text
+    assert "reproducibility/environment.yml" in text
+
+
+@given(ids=st.lists(
+    st.sampled_from(["HP:9000101", "HP:9000102", "HP:9000103", "HP:0003593", "HP:9000201", "HP:9000199"]),
+    min_size=1, max_size=8,
+))
+@settings(deadline=None)
+def test_read_terms_is_order_independent_hypothesis(ids, onto, ic_counts):
+    base, _ = htr.read_terms([(tid, "observed") for tid in ids], onto, *ic_counts)
+    reverse, _ = htr.read_terms([(tid, "observed") for tid in reversed(ids)], onto, *ic_counts)
+    assert reverse == base
 
 
 @pytest.mark.demo_snapshot
@@ -115,20 +283,20 @@ def test_demo_output_matches_snapshot(tmp_path):
 # HPO Term Reader Report
 
 **Input**: synthetic_proband_hpo.txt (SYNTHETIC DEMO)  \n\
-**HPO release**: synthetic-demo-2026-12-05  \n\
+**HPO release**: synthetic-demo-2026-12-05; annotations sha256:ff62d55842c6  \n\
 **Generated**: <TIMESTAMP>
 
 | hpo_id | label | status | category | IC | note |
 |---|---|---|---|---|---|
-| HP:9000201 | SYNTHETIC cardiomyopathy | excluded | phenotypic_abnormality | 1.589 |  |
 | HP:0003593 | Infantile onset | observed | onset | n/a | metadata, not used for cell-type mapping |
-| HP:9000101 | SYNTHETIC seizure | observed | phenotypic_abnormality | 1.407 | replaces HP:9000199; ancestor of HP:9000102 |
+| HP:9000101 | SYNTHETIC seizure | observed | phenotypic_abnormality | 1.407 | resolved from obsolete HP:9000199; ancestor of HP:9000102 |
 | HP:9000102 | SYNTHETIC focal seizure | observed | phenotypic_abnormality | 3.199 |  |
 | HP:9000103 | SYNTHETIC developmental delay | observed | phenotypic_abnormality | 1.589 |  |
+| HP:9000201 | SYNTHETIC cardiomyopathy | excluded | phenotypic_abnormality | 1.589 |  |
 
 ## Summary
 
-3 observed phenotypic abnormalities accepted; 1 excluded; 1 obsolete/alt IDs replaced; 0 rejected.
+3 observed phenotypic abnormalities accepted; 1 excluded; 1 alt/obsolete IDs resolved; 0 conflicting term(s); 0 rejected.
 
 *ClawBio is a research and educational tool. It is not a medical device and does not provide clinical diagnoses. Consult a healthcare professional before making any medical decisions.*
 """, 'result.json': """\
@@ -139,6 +307,8 @@ def test_demo_output_matches_snapshot(tmp_path):
   "demo": true,
   "input": "synthetic_proband_hpo.txt",
   "hpo_version": "synthetic-demo-2026-12-05",
+  "gene_annotations_sha256": "ff62d55842c6e69b395fba832ba4070aa986b39e9903f993d4cd0174fe7750e9",
+  "gene_annotations_version": "sha256:ff62d55842c6",
   "reference_provenance": {
     "input": {
       "file": "synthetic_proband_hpo.txt",
@@ -158,22 +328,10 @@ def test_demo_output_matches_snapshot(tmp_path):
     "observed_phenotypic_abnormalities": 3,
     "excluded": 1,
     "replaced_obsolete_or_alt": 1,
+    "conflicts": 0,
     "rejected": 0
   },
   "terms": [
-    {
-      "hpo_id": "HP:9000201",
-      "label": "SYNTHETIC cardiomyopathy",
-      "status": "excluded",
-      "category": "phenotypic_abnormality",
-      "is_obsolete": false,
-      "replaced_by": "",
-      "input_id": "HP:9000201",
-      "redundant_with": "",
-      "n_annotated_genes": 10,
-      "ic": 1.58923,
-      "source_version": "synthetic-demo-2026-12-05"
-    },
     {
       "hpo_id": "HP:0003593",
       "label": "Infantile onset",
@@ -181,11 +339,15 @@ def test_demo_output_matches_snapshot(tmp_path):
       "category": "onset",
       "is_obsolete": false,
       "replaced_by": "",
+      "replaced_from": "",
       "input_id": "HP:0003593",
+      "input_ids": "HP:0003593",
+      "matched_via": "current",
       "redundant_with": "",
       "n_annotated_genes": 0,
       "ic": null,
-      "source_version": "synthetic-demo-2026-12-05"
+      "source_version": "synthetic-demo-2026-12-05",
+      "conflict": ""
     },
     {
       "hpo_id": "HP:9000101",
@@ -194,11 +356,15 @@ def test_demo_output_matches_snapshot(tmp_path):
       "category": "phenotypic_abnormality",
       "is_obsolete": true,
       "replaced_by": "HP:9000101",
+      "replaced_from": "HP:9000199",
       "input_id": "HP:9000199",
+      "input_ids": "HP:9000199",
+      "matched_via": "obsolete_replaced",
       "redundant_with": "HP:9000102",
       "n_annotated_genes": 12,
       "ic": 1.40691,
-      "source_version": "synthetic-demo-2026-12-05"
+      "source_version": "synthetic-demo-2026-12-05",
+      "conflict": ""
     },
     {
       "hpo_id": "HP:9000102",
@@ -207,11 +373,15 @@ def test_demo_output_matches_snapshot(tmp_path):
       "category": "phenotypic_abnormality",
       "is_obsolete": false,
       "replaced_by": "",
+      "replaced_from": "",
       "input_id": "HP:9000102",
+      "input_ids": "HP:9000102",
+      "matched_via": "current",
       "redundant_with": "",
       "n_annotated_genes": 2,
       "ic": 3.19867,
-      "source_version": "synthetic-demo-2026-12-05"
+      "source_version": "synthetic-demo-2026-12-05",
+      "conflict": ""
     },
     {
       "hpo_id": "HP:9000103",
@@ -220,21 +390,42 @@ def test_demo_output_matches_snapshot(tmp_path):
       "category": "phenotypic_abnormality",
       "is_obsolete": false,
       "replaced_by": "",
+      "replaced_from": "",
       "input_id": "HP:9000103",
+      "input_ids": "HP:9000103",
+      "matched_via": "current",
       "redundant_with": "",
       "n_annotated_genes": 10,
       "ic": 1.58923,
-      "source_version": "synthetic-demo-2026-12-05"
+      "source_version": "synthetic-demo-2026-12-05",
+      "conflict": ""
+    },
+    {
+      "hpo_id": "HP:9000201",
+      "label": "SYNTHETIC cardiomyopathy",
+      "status": "excluded",
+      "category": "phenotypic_abnormality",
+      "is_obsolete": false,
+      "replaced_by": "",
+      "replaced_from": "",
+      "input_id": "HP:9000201",
+      "input_ids": "HP:9000201",
+      "matched_via": "current",
+      "redundant_with": "",
+      "n_annotated_genes": 10,
+      "ic": 1.58923,
+      "source_version": "synthetic-demo-2026-12-05",
+      "conflict": ""
     }
   ],
   "rejected": [],
   "disclaimer": "ClawBio is a research and educational tool. It is not a medical device and does not provide clinical diagnoses. Consult a healthcare professional before making any medical decisions."
 }\
 """, 'tables/hpo_terms.csv': """\
-hpo_id,label,status,category,is_obsolete,replaced_by,input_id,redundant_with,n_annotated_genes,ic,source_version
-HP:9000201,SYNTHETIC cardiomyopathy,excluded,phenotypic_abnormality,False,,HP:9000201,,10,1.58923,synthetic-demo-2026-12-05
-HP:0003593,Infantile onset,observed,onset,False,,HP:0003593,,0,,synthetic-demo-2026-12-05
-HP:9000101,SYNTHETIC seizure,observed,phenotypic_abnormality,True,HP:9000101,HP:9000199,HP:9000102,12,1.40691,synthetic-demo-2026-12-05
-HP:9000102,SYNTHETIC focal seizure,observed,phenotypic_abnormality,False,,HP:9000102,,2,3.19867,synthetic-demo-2026-12-05
-HP:9000103,SYNTHETIC developmental delay,observed,phenotypic_abnormality,False,,HP:9000103,,10,1.58923,synthetic-demo-2026-12-05
+hpo_id,label,status,category,is_obsolete,replaced_by,replaced_from,input_id,input_ids,matched_via,redundant_with,n_annotated_genes,ic,source_version,conflict
+HP:0003593,Infantile onset,observed,onset,False,,,HP:0003593,HP:0003593,current,,0,,synthetic-demo-2026-12-05,
+HP:9000101,SYNTHETIC seizure,observed,phenotypic_abnormality,True,HP:9000101,HP:9000199,HP:9000199,HP:9000199,obsolete_replaced,HP:9000102,12,1.40691,synthetic-demo-2026-12-05,
+HP:9000102,SYNTHETIC focal seizure,observed,phenotypic_abnormality,False,,,HP:9000102,HP:9000102,current,,2,3.19867,synthetic-demo-2026-12-05,
+HP:9000103,SYNTHETIC developmental delay,observed,phenotypic_abnormality,False,,,HP:9000103,HP:9000103,current,,10,1.58923,synthetic-demo-2026-12-05,
+HP:9000201,SYNTHETIC cardiomyopathy,excluded,phenotypic_abnormality,False,,,HP:9000201,HP:9000201,current,,10,1.58923,synthetic-demo-2026-12-05,
 """})

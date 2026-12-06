@@ -75,6 +75,14 @@ metadata:
       description: SYNTHETIC 6-case manifest
     - path: examples/synthetic_single_cell_type.tsv
       description: SYNTHETIC 130-gene x 12-cell-type atlas
+    - path: examples/synthetic_hp.obo
+      description: SYNTHETIC HPO ontology fixture used by the demo
+    - path: examples/synthetic_phenotype.hpoa
+      description: SYNTHETIC disease phenotype/inheritance annotations
+    - path: examples/synthetic_genes_to_phenotype.txt
+      description: SYNTHETIC gene-to-phenotype annotations
+    - path: examples/synthetic_genes_to_disease.txt
+      description: SYNTHETIC gene-to-disease links
   endpoints:
     cli: python skills/ranker-benchmark/ranker_benchmark.py --input {manifest} --hpo-dir {hpo_dir} --specificity-source {specificity_source} --output {output_dir}
   openclaw:
@@ -90,6 +98,10 @@ metadata:
     install:
       - kind: pip
         package: scipy
+      - kind: pip
+        package: numpy
+      - kind: pip
+        package: matplotlib
     trigger_keywords:
       - benchmark the ranker
       - does cell type context help
@@ -153,10 +165,10 @@ You are **Ranker Benchmark**, a specialised ClawBio agent for honest evaluation.
 
 When the user asks to evaluate the ranker:
 
-1. **Freeze** *(prescriptive)*: Hash the manifest and reference inputs, and write the hashes to `result.json`.
+1. **Freeze** *(prescriptive)*: Hash the manifest, reference inputs and ranker weights, and write the hashes plus sibling skill versions to `result.json`.
 2. **Scope note (synthetic variant records)** *(prescriptive)*: v0.1.0 evaluates gene-level context (`T` and `P`) on synthetic variant records (`pos=0`) rather than real variant coordinates; GRCh38 assembly/liftover filtering is deferred to real-variant exome evaluation.
 3. **Build cases** *(prescriptive)*: Causal gene + seeded decoy genes (`pool` excludes `causal_gene`), shuffled before assigning `C000..` IDs.
-4. **Run arms** *(prescriptive)*: Run `hpo-celltype-mapper` (leave-causal-gene-out), `celltype-variant-weighter`, `hpo-gene-phenotype-matcher` (arms C/D and novel-gene masked), and `rare-variant-ranker`.
+4. **Run arms** *(prescriptive)*: Run `hpo-celltype-mapper` (leave-causal-gene-out), `celltype-variant-weighter`, `hpo-gene-phenotype-matcher` (arms C/D and novel-gene masked, with the causal gene excluded from the P null), and `rare-variant-ranker`. The manifest's observed HPO terms are treated as already validated; v0.1.0 does not re-run `hpo-term-reader` inside the benchmark (the CLI-level pipeline test covers it).
 5. **Score** *(prescriptive)*: Compute causal mid-rank over exact score ties `(total, points_C, points_R)` and summarise metrics/tests.
 6. **Correlate** *(prescriptive)*: Spearman matrix over block points across all candidates (leave-one-block-out ablation is deferred to v0.2.0).
 7. **Report** *(flexible)*: Write a balanced evaluation covering what improved, what got worse, what was unchanged and why, with limitations stated plainly.
@@ -191,14 +203,14 @@ Expected output: for 6 **synthetic** cases × 6 arms (`A`, `B`, `C`, `D`, `C_nov
 ## Algorithm / Methodology
 
 1. **Pre-registration**: The case list and config are fixed and hashed before results are seen.
-2. **Leakage controls**: ClinVar is excluded from scoring; the causal gene is removed from HPO gene sets before cell-type mapping.
+2. **Leakage controls**: ClinVar is excluded from scoring; the causal gene is removed from HPO gene sets before cell-type mapping and from the P null in the novel-gene arms.
 3. **Paired comparison**: The same decoys and seed are used across arms, so differences come only from the added block.
-4. **Statistics**: Wilcoxon signed-rank on paired causal ranks (B vs A, D vs C); a 2,000-sample bootstrap over cases for top-k differences. With small n, effect sizes and counts are reported alongside p-values.
+4. **Statistics**: Wilcoxon signed-rank on paired causal ranks (B vs A, D vs C); a 2,000-sample case bootstrap (`case_bootstrap`) for top-k differences, separate from the mapper's `--n-boot`. With small n, effect sizes and counts are reported alongside p-values.
 
 **Key thresholds / parameters**:
 - `decoys: 49` (≈ 50 candidates per case; experimental default)
 - `seed: 42`, `bootstrap: 2000` (configurable)
-- Weights: the frozen `config/weights.yaml` used by the app; **never tuned on this set**
+- Weights: the ranker's frozen `WEIGHTS` defaults, hashed in `result.json`; **never tuned on this set**
 
 ## Example Queries
 
@@ -219,7 +231,7 @@ Expected output: for 6 **synthetic** cases × 6 arms (`A`, `B`, `C`, `D`, `C_nov
 | B + cell type | 2/6 | 4/6 | 5/6 | 0.49 | 3 | 1 | 2 |
 
 **Failure (worse)**: SYN_CASE_04: causal gene broadly expressed; a decoy gene concentrated in the
-phenotype-linked cell type moved above it (reason: BROADLY_EXPRESSED).
+phenotype-linked cell type moved above it (reason: CONCENTRATED_UNRELATED).
 
 ## Limitations
 Small pilot; synthetic decoys are easier than real exome backgrounds; atlas coverage gaps.
@@ -264,12 +276,16 @@ output_directory/
 - **You will want to report only improvements.** Do not. Always report worse and unchanged counts, with named failure cases.
 - **Phenopacket variants may be on GRCh37.** Check the assembly and exclude or explicitly lift over; never mix assemblies.
 - **Random decoys are easier than real exomes.** State this limitation; do not extrapolate to clinical performance.
+- **The benchmark imports whatever sibling skill copies sit in its tree.** Do not cite its numbers as fixed-pipeline evidence until the fixed skill branches are integrated and the benchmark is re-run.
+- **The benchmark's variant evidence is synthetic.** It does not consume `variant-annotation` output; see `docs/data_contracts.md` for the VCF → candidates bridge and the evidence the annotator does not provide.
+- **Do not claim the benchmark tests `hpo-term-reader`.** It treats the manifest's observed terms as validated; the CLI-level pipeline test covers the term-reader.
+- **The pilot scores observed terms only.** `hpo_excluded` is retained in the manifest for future off-target checks and is not used by v0.1.0.
 
 ## Safety
 
 - **Local-first**: Uses public or synthetic cases only; no patient data
 - **Disclaimer**: Every report includes the ClawBio medical disclaimer
-- **Audit trail**: Manifest, config and weights hashes plus seeds in the reproducibility bundle
+- **Audit trail**: Manifest, reference-input and weights hashes, sibling skill versions and seeds in `result.json`; the reproducibility checksums cover every output file
 - **No hallucinated science**: Metrics computed only from the produced rank tables
 
 ## Agent Boundary
@@ -283,7 +299,8 @@ The agent (LLM) dispatches and explains. The skill (Python) executes. The agent 
 - A manifest of solved cases is supplied
 
 **Chaining partners**:
-- `hpo-term-reader`, `hpo-gene-phenotype-matcher`, `hpo-celltype-mapper`, `celltype-variant-weighter`, `rare-variant-ranker`: pipeline under test
+- `hpo-term-reader`: upstream contract for the manifest's observed terms; not executed inside the benchmark (the CLI-level pipeline test covers it)
+- `hpo-gene-phenotype-matcher`, `hpo-celltype-mapper`, `celltype-variant-weighter`, `rare-variant-ranker`: pipeline under test
 - `clinical-variant-prioritizer` (ClawBio): external baseline arm
 - `repro-enforcer` (ClawBio): optional container/environment export of the evaluation
 
