@@ -12,6 +12,7 @@ from typing import Any, cast
 
 import pytest
 import requests
+from hypothesis import given, strategies as st
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 _SKILL_DIR = Path(__file__).resolve().parent.parent
@@ -50,7 +51,7 @@ def record_template() -> dict:
 def vep_entry() -> dict:
     return {
         "id": "rsTest",
-        "input": "1 100 100 G/A +",
+        "input": "1 100 . G A . . .",
         "variant_class": "SNV",
         "most_severe_consequence": "missense_variant",
         "warnings": ["pick_order_warning"],
@@ -159,7 +160,7 @@ def test_batch_variants_and_region_string(parsed_demo_records):
     assert [len(batch) for batch in batches] == [7, 7, 6]
 
     vep_string = va.build_vep_variant_string(parsed_demo_records[0])
-    assert vep_string == "1 11794419 11794419 T/A +"
+    assert vep_string == "1 11794419 . T A . . ."
 
 
 def test_annotation_helpers_prioritize_severity_and_extract_fields(
@@ -251,6 +252,39 @@ def test_annotate_variants_success_missing_and_error(record_template, vep_entry)
     assert statuses["rsTest"] == "ok"
     assert statuses["rsMissing"] == "missing"
     assert statuses["rsError"] == "error"
+
+
+@given(returned=st.lists(st.sampled_from([0, 1]), unique=True, max_size=2))
+def test_vep_matches_published_cog8_alleles_even_if_reordered_or_missing(returned):
+    """PMID 17331980 reports a two-base deletion and a splice donor SNV."""
+    records = [
+        {"input_id": "deletion", "chrom": "chr16", "pos": 69330989, "ref": "GAA", "alt": "G"},
+        {"input_id": "splice", "chrom": "chr16", "pos": 69334520, "ref": "C", "alt": "T"},
+    ]
+    queries = ["16 69330989 . GAA G . . .", "16 69334520 . C T . . ."]
+    consequences = ["frameshift_variant", "splice_donor_variant"]
+
+    class FakeClient:
+        def annotate_batch(self, variant_strings, assembly="GRCh38"):
+            assert variant_strings == queries
+            return [
+                {"input": f"  {queries[i].replace(' ', '  ')}  ", "transcript_consequences": [
+                    {"gene_symbol": "COG8", "consequence_terms": [consequences[i]]},
+                ]}
+                for i in returned
+            ]
+
+    annotations, failures, _ = va.annotate_variants(records, cast(Any, FakeClient()))
+    assert [row["input_id"] for row in annotations] == ["deletion", "splice"]
+    assert [row["vep_status"] for row in annotations] == [
+        "ok" if i in returned else "missing" for i in range(2)
+    ]
+    assert [row["consequence"] for row in annotations] == [
+        consequences[i] if i in returned else "" for i in range(2)
+    ]
+    assert [failure["input_id"] for failure in failures] == [
+        records[i]["input_id"] for i in range(2) if i not in returned
+    ]
 
 
 def test_vep_client_caches_and_retries(tmp_path, monkeypatch):

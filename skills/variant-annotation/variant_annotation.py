@@ -347,9 +347,10 @@ def batch_variants(
 
 
 def build_vep_variant_string(record: dict[str, Any]) -> str:
+    """Submit VCF fields so VEP handles padded insertions and deletions."""
     chrom = str(record["chrom"]).removeprefix("chr")
     pos = int(record["pos"])
-    return f"{chrom} {pos} {pos} {record['ref']}/{record['alt']} +"
+    return f"{chrom} {pos} . {record['ref']} {record['alt']} . . ."
 
 
 def consequence_rank(term: str) -> int:
@@ -724,7 +725,7 @@ def annotate_variants(
         batch_count += 1
         variant_strings = [build_vep_variant_string(record) for record in batch]
         try:
-            response = client.annotate_batch(variant_strings, assembly=assembly)
+            response = client.annotate_batch(list(dict.fromkeys(variant_strings)), assembly=assembly)
         except Exception as exc:
             failed_batches += 1
             message = str(exc)
@@ -741,8 +742,16 @@ def annotate_variants(
                 annotations.append(placeholder_annotation(record, "error", message))
             continue
 
-        for index, record in enumerate(batch):
-            if index >= len(response):
+        # VEP can omit an input or return results in a different order.
+        by_input = {}
+        for entry in response:
+            echoed_input = entry.get("input")
+            if isinstance(echoed_input, str):
+                by_input[" ".join(echoed_input.split())] = entry
+
+        for record, query in zip(batch, variant_strings):
+            entry = by_input.get(query)
+            if entry is None:
                 message = "VEP response did not include an annotation for this variant"
                 failures.append(
                     {
@@ -756,7 +765,7 @@ def annotate_variants(
                 )
                 annotations.append(placeholder_annotation(record, "missing", message))
                 continue
-            annotations.append(normalize_annotation(record, response[index]))
+            annotations.append(normalize_annotation(record, entry))
 
     metadata = {
         "assembly": assembly,
